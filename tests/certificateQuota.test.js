@@ -19,14 +19,25 @@ test('point budget persists across instances, serializes reservations and respec
  await restarted.block(matrix);assert.equal(await restarted.acquire(matrix),false);
  clock+=HOUR_MS+1;assert.equal(await restarted.acquire(matrix),true);
 });
-test('mixed large block sends own invoices directly and incoming invoices to NSU without spending point calls',async()=>{
+test('mixed large block tries certificate lookups before NSU and routes own invoices directly',async()=>{
  const incomingKeys=Array.from({length:21},(_,i)=>incoming.slice(0,40)+String(i).padStart(4,'0'));
  const keys=[own,...incomingKeys];const stages=[];
  const results=await processAccessKeysWithCertificate({keys,certificate:{cnpj:matrix},
   withoutCertificateProcessor:async o=>{stages.push(['external',o.keys]);return o.keys.map(key=>({key,status:'success',lookupMode:'site-fallback'}));},
-  nsuProcessor:async o=>{stages.push(['nsu',o.keys]);return o.keys.map(key=>({key,status:'success',lookupMode:'nfe-distribution-nsu'}));},
-  soapRequest:async()=>assert.fail('no point request in bulk')});
- assert.equal(results.length,22);assert.deepEqual(stages.find(s=>s[0]==='external')[1],[own]);assert.equal(stages.find(s=>s[0]==='nsu')[1].length,21);
+  nsuProcessor:async o=>{
+   assert.equal(stages.filter(([stage])=>stage==='point').length,20);
+   assert.equal(o.maxBatches,100);
+   stages.push(['nsu',o.keys]);
+   return o.keys.map(key=>({key,status:'success',lookupMode:'nfe-distribution-nsu'}));
+  },
+  soapRequest:async()=>{
+   stages.push(['point']);
+   return '<retDistDFeInt><cStat>137</cStat><xMotivo>Nenhum documento localizado</xMotivo></retDistDFeInt>';
+  }});
+ assert.equal(results.length,22);
+ assert.deepEqual(stages.find(([stage])=>stage==='external')[1],[own]);
+ assert.deepEqual(stages.find(([stage])=>stage==='nsu')[1],incomingKeys);
+ assert.equal(results.at(-1).initialError.errorCode,'consulta_por_chave_limitada');
 });
 test('exhausted hourly budget avoids a real SOAP request and defers to NSU',async()=>{
  const [result]=await processAccessKeysWithCertificate({keys:[incoming],certificate:{cnpj:matrix},

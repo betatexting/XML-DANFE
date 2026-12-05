@@ -16,6 +16,7 @@ const rememberedLogin = createRememberedLogin({
 
 let mainWindow = null;
 let companyWindow = null;
+let companyWindowUrl = null;
 let pendingCompanyCertificate = null;
 function clearPendingCompanyCertificate() {
   pendingCompanyCertificate?.buffer.fill(0);
@@ -151,19 +152,25 @@ function createMainWindow(url) {
   window.loadURL(url);
 }
 
-function createCompanyWindow() {
+function createCompanyWindow(proxy = false) {
+  const url = `http://127.0.0.1:${serverInstance.address().port}/cadastro-empresa${proxy ? "?proxy=1" : ""}`;
   if (companyWindow && !companyWindow.isDestroyed()) {
     if (companyWindow.isMinimized()) companyWindow.restore();
+    if (companyWindowUrl !== url) {
+      clearPendingCompanyCertificate();
+      companyWindowUrl = url;
+      companyWindow.loadURL(url);
+    }
     companyWindow.focus(); return;
   }
   const work = screen.getPrimaryDisplay().workAreaSize;
   const window = new BrowserWindow({ width: Math.min(780, work.width), height: Math.min(690, work.height), minWidth: 400, minHeight: 440, show: false, frame: false, autoHideMenuBar: true, transparent: true, resizable: false, backgroundColor: "#00000000", hasShadow: false, thickFrame: false, title: "Cadastrar empresa · Consulta DANFE", webPreferences: { preload: getPreloadPath(), contextIsolation: true, nodeIntegration: false, sandbox: false } });
   companyWindow = window;
+  companyWindowUrl = url;
   window.once("ready-to-show", () => { if (!window.isDestroyed()) window.show(); });
-  window.on("closed", () => { if (companyWindow === window) { companyWindow = null; clearPendingCompanyCertificate(); } if (resizeSession?.window === window) resizeSession = null; });
-  const url = `http://127.0.0.1:${serverInstance.address().port}/cadastro-empresa`;
+  window.on("closed", () => { if (companyWindow === window) { companyWindow = null; companyWindowUrl = null; clearPendingCompanyCertificate(); } if (resizeSession?.window === window) resizeSession = null; });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, target) => { if (target !== url) event.preventDefault(); });
+  window.webContents.on("will-navigate", (event, target) => { if (target !== companyWindowUrl) event.preventDefault(); });
   window.loadURL(url);
 }
 
@@ -205,10 +212,10 @@ if (gotSingleInstanceLock) {
     try { return { available: safeStorage.isEncryptionAvailable(), credentials: await rememberedLogin.read() }; }
     catch { return { available: safeStorage.isEncryptionAvailable(), credentials: null, warning: "Nao foi possivel recuperar o acesso salvo. Digite login e senha novamente." }; }
   });
-  ipcMain.handle("company-window:open", async (event) => {
+  ipcMain.handle("company-window:open", async (event, options) => {
     await assertAuthenticatedWindow(event);
     if (event.sender !== mainWindow?.webContents) throw new Error("Janela nao autorizada.");
-    createCompanyWindow(); return { ok: true };
+    createCompanyWindow(options?.proxy === true); return { ok: true };
   });
   ipcMain.handle("company:create", async (event, input) => {
     await assertCompanyWindow(event);
@@ -254,26 +261,6 @@ if (gotSingleInstanceLock) {
     assertTrustedWindow(event, true);
     await rememberedLogin.clear();
     return { ok: true };
-  });
-
-  ipcMain.handle("downloads-dir:select", async (event) => {
-    await assertAuthenticatedWindow(event);
-    const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
-      title: "Selecione a pasta para salvar os XMLs",
-      properties: ["openDirectory", "createDirectory"]
-    });
-
-    if (result.canceled || result.filePaths.length === 0) {
-      return {
-        canceled: true,
-        filePath: ""
-      };
-    }
-
-    return {
-      canceled: false,
-      filePath: result.filePaths[0]
-    };
   });
 
   ipcMain.handle("certificate:select", async (event) => {

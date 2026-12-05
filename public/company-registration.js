@@ -20,10 +20,38 @@
   let saving = false, importing = false, certificate = null;
   const certificatePassword = document.querySelector("#companyCertificatePassword"), importCertificate = document.querySelector("#registrationImportCertificate"), removeCertificate = document.querySelector("#registrationRemoveCertificate");
   const nfseProxy = document.querySelector("#companyNfseProxy");
+  const proxyMode = new URLSearchParams(window.location.search).get("proxy") === "1";
+  async function refreshProcurators() {
+    try {
+      const response = await fetch("/api/companies", { cache: "no-store" });
+      if (!response.ok) return;
+      const { companies } = await response.json();
+      const names = companies.filter((company) => company.nfseProxy).map((company) => {
+        const item = document.createElement("li");
+        const valid = Date.parse(company.certificate?.validTo) > Date.now();
+        item.textContent = valid ? company.legalName : `${company.legalName} (A1 indisponível ou vencido)`;
+        return item;
+      });
+      document.querySelector("#procuratorOrder").replaceChildren(...names);
+    } catch { /* The certificate form can still be used. */ }
+  }
+  if (proxyMode) {
+    document.title = "Procuradores de NFS-e · Consulta DANFE";
+    form.querySelector("h1").textContent = "Procuradores de NFS-e";
+    form.querySelector("#registrationSave").textContent = "Salvar procurador";
+    form.querySelector("#registrationCertificateHeading").textContent = "Certificado digital A1";
+    form.querySelector("#registeredProcurators").hidden = false;
+    for (const node of form.querySelectorAll("[data-company-only]")) node.hidden = true;
+    refreshProcurators();
+  }
   function renderProxy() {
+    if (proxyMode) nfseProxy.checked = true;
     form.elements.portalLogin.required = !nfseProxy.checked;
     form.elements.portalPassword.required = !nfseProxy.checked;
+    form.elements.portalLogin.disabled = proxyMode;
+    form.elements.portalPassword.disabled = proxyMode;
   }
+  renderProxy();
   nfseProxy.addEventListener("change", renderProxy);
   function renderCertificate() {
     document.querySelector("#registrationCertificateFile").textContent = certificate?.fileName || "Nenhum certificado selecionado.";
@@ -49,7 +77,12 @@
     catch { message.textContent = "Não foi possível remover o certificado selecionado."; }
     finally { importing = false; renderCertificate(); }
   });
-  function close() { if (!saving) { if (desktop?.isDesktop) desktop.closeWindow(); else window.close(); } }
+  function close() {
+    if (saving) return;
+    if (desktop?.isDesktop) desktop.closeWindow();
+    else if (proxyMode) window.location.assign("/menu");
+    else window.close();
+  }
   if (desktop?.isDesktop) document.body.classList.add("is-desktop");
   else document.querySelector("#registrationMinimize").hidden = true;
   document.querySelector("#registrationMinimize").addEventListener("click", () => desktop?.minimizeWindow());
@@ -64,6 +97,7 @@
     if (nfseProxy.checked) {
       if (!certificate) { message.textContent = "Importe o certificado A1 do procurador."; return; }
       input.nfseProxy = true;
+      if (proxyMode) input.proxyRegistration = true;
     }
     if (certificate) input.certificateToken = certificate.token;
     saving = true; message.textContent = "Salvando cadastro…";
@@ -76,12 +110,14 @@
       renderProxy();
       certificate = null; renderCertificate();
       documentInput.setCustomValidity(""); documentInput.removeAttribute("aria-invalid"); documentMessage.textContent = "";
-      message.textContent = "Empresa cadastrada com sucesso.";
+      message.textContent = proxyMode ? "Procurador salvo." : "Empresa cadastrada com sucesso.";
+      if (proxyMode) refreshProcurators();
     } catch { message.textContent = "Não foi possível salvar o cadastro. Tente novamente."; }
     finally {
       input.portalPassword = "";
       input.certificatePassword = "";
       saving = false; for (const control of controls) control.disabled = false;
+      renderProxy();
       renderCertificate();
     }
   });

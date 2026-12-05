@@ -25,6 +25,10 @@
         <div class="registration-scroll">
           <form id="companyRegistrationForm" class="registration-form" autocomplete="off">
             <h1>Cadastrar empresa</h1>
+            <div id="registeredProcurators" class="registration-wide" hidden>
+              <p class="registration-hint">Usados na ordem da lista para empresas sem A1 válido.</p>
+              <ol id="procuratorOrder" aria-label="Ordem dos procuradores cadastrados"></ol>
+            </div>
             <label class="registration-field registration-code" for="companyCode">Código <span>(opcional)</span>
               <input id="companyCode" name="code" maxlength="80" />
             </label>
@@ -43,19 +47,19 @@
               <p id="documentHint">Informe o número do documento selecionado.</p>
               <p id="documentValidationMessage" class="document-validation-message" role="status" aria-live="polite"></p>
             </div>
-            <label class="registration-field registration-wide" for="companyStateRegistration">Inscrição Estadual <span>(opcional)</span>
+            <label class="registration-field registration-wide" for="companyStateRegistration" data-company-only>Inscrição Estadual <span>(opcional)</span>
               <input id="companyStateRegistration" name="stateRegistration" maxlength="80" />
             </label>
-            <label class="registration-wide"><input id="companyNfseProxy" type="checkbox"> Cadastrar também como procurador de NFS-e</label>
-            <p class="registration-section registration-wide">Acesso ao portal SEFAZ</p>
-            <label class="registration-field" for="companyPortalLogin">Login <span>*</span>
+            <label class="registration-wide" data-company-only><input id="companyNfseProxy" type="checkbox"> Cadastrar também como procurador de NFS-e</label>
+            <p class="registration-section registration-wide" data-company-only>Acesso ao portal SEFAZ</p>
+            <label class="registration-field" for="companyPortalLogin" data-company-only>Login <span>*</span>
               <input id="companyPortalLogin" name="portalLogin" maxlength="200" required autocomplete="off" spellcheck="false" />
             </label>
-            <label class="registration-field" for="companyPortalPassword">Senha <span>*</span>
+            <label class="registration-field" for="companyPortalPassword" data-company-only>Senha <span>*</span>
               <input id="companyPortalPassword" name="portalPassword" type="password" maxlength="512" required autocomplete="new-password" />
             </label>
-            <p class="registration-hint registration-wide">O login e a senha SEFAZ podem ficar em branco em cadastros exclusivos de procurador. Para consultar por procuração, importe o A1 do titular.</p>
-            <p class="registration-section registration-wide">Certificado digital A1 <span>(opcional)</span></p>
+            <p class="registration-hint registration-wide" data-company-only>O login e a senha SEFAZ podem ficar em branco em cadastros exclusivos de procurador. Para consultar por procuração, importe o A1 do titular.</p>
+            <p class="registration-section registration-wide" id="registrationCertificateHeading">Certificado digital A1 <span>(opcional)</span></p>
             <div class="registration-certificate registration-wide">
               <div class="registration-certificate-actions">
                 <button id="registrationImportCertificate" type="button">Importar certificado</button>

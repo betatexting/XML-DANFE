@@ -40,6 +40,29 @@ async function waitUntil(fn, timeout, signal, code, message) {
   }
   throw new PortalError(code, message);
 }
+
+async function readCaptchaImage(page, timeout, signal) {
+  return waitUntil(async () => {
+    const captcha = await visible(page, SELECTORS.captcha);
+    if (!captcha) return false;
+    return captcha.evaluate((image) => {
+      if (!image.complete || !image.naturalWidth || !image.naturalHeight) return false;
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      let marked = 0;
+      for (let offset = 0; offset < data.length; offset += 4) {
+        if (0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2] < 155) marked++;
+      }
+      return marked >= Math.max(8, canvas.width * canvas.height / 400) ? canvas.toDataURL("image/png") : false;
+    });
+  }, Math.min(timeout, 5000), signal, "captcha_image_unavailable", "A SEFAZ-BA não carregou o código da imagem.");
+}
 async function launchPortalBrowser(options = {}) {
   let trust;
   try { trust = await verifySefazTlsTrust(); }
@@ -123,23 +146,35 @@ async function collectSefazBa({ credentials, from, to, directions = ["saidas", "
     }, timeout, signal, "login_timeout", loginTimeout), timeout);
     if (!authenticated) throw new PortalError("login_timeout", loginTimeout);
     async function requestPeriod(direction, start, end) {
-      checkAbort(signal); alertCode = null;
-      await stage("consulting", { direction, from: start, to: end });
-      await page.goto(reportURL(direction), { waitUntil: "domcontentloaded", timeout }); safeOrigin();
-      if (await visible(page, SELECTORS.login)) throw new PortalError("session_expired", "A sessão no portal expirou.");
-      const radio = await waitUntil(() => visible(page, SELECTORS.period), timeout, signal, "selector_changed", "O filtro de período não foi localizado.");
-      await radio.check();
-      const first = await visible(page, SELECTORS.from), last = await visible(page, SELECTORS.to);
-      if (!first || !last) throw new PortalError("selector_changed", "Os campos de período não foram localizados.");
-      const format = (date) => date.split("-").reverse().join("/");
-      await first.fill(format(start)); await first.press("Tab"); await last.fill(format(end)); await last.press("Tab");
+      async function openPeriod() {
+        checkAbort(signal); alertCode = null;
+        await stage("consulting", { direction, from: start, to: end });
+        await page.goto(reportURL(direction), { waitUntil: "domcontentloaded", timeout }); safeOrigin();
+        if (await visible(page, SELECTORS.login)) throw new PortalError("session_expired", "A sessão no portal expirou.");
+        const radio = await waitUntil(() => visible(page, SELECTORS.period), timeout, signal, "selector_changed", "O filtro de período não foi localizado.");
+        await radio.check();
+        const first = await visible(page, SELECTORS.from), last = await visible(page, SELECTORS.to);
+        if (!first || !last) throw new PortalError("selector_changed", "Os campos de período não foram localizados.");
+        const format = (date) => date.split("-").reverse().join("/");
+        await first.fill(format(start)); await first.press("Tab"); await last.fill(format(end)); await last.press("Tab");
+      }
+      await openPeriod();
+      let reloadedCaptcha = false;
       for (let attempt = 1; attempt <= 3; attempt++) {
         const captcha = await visible(page, SELECTORS.captcha), captchaInput = await visible(page, SELECTORS.captchaInput);
         if (captcha && captchaInput) {
           if (!solveCaptcha) throw new PortalError("captcha_required", "O portal solicitou o código da imagem.");
+          let image;
+          try { image = await readCaptchaImage(page, timeout, signal); }
+          catch (error) {
+            if (error.code !== "captcha_image_unavailable" || reloadedCaptcha) throw error;
+            reloadedCaptcha = true;
+            await openPeriod();
+            attempt--;
+            continue;
+          }
           await stage("awaiting_captcha", { direction, from: start, to: end, attempt });
-          const image = await captcha.screenshot();
-          const answer = await solveCaptcha({ image: `data:image/png;base64,${image.toString("base64")}`, attempt, direction });
+          const answer = await solveCaptcha({ image, attempt, direction });
           checkAbort(signal);
           if (!answer) throw new PortalError("captcha_required", "O código da imagem não foi informado.");
           await captchaInput.fill(answer);

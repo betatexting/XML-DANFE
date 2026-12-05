@@ -1,11 +1,10 @@
 import { fiscalBatches } from "./fiscal-batches.js";
-import { downloadFiscalXml } from "./fiscal-xml-download.js";
+import { downloadFiscalXml, fiscalQueryKeys, rememberFiscalQuery } from "./fiscal-xml-download.js";
 
 export function initializeNfseQueries(companyContext, { onOpen }) {
   const panel = document.querySelector("#nfseQueries");
   const form = document.querySelector("#nfseForm");
-  const auth = document.querySelector("#nfseAuth");
-  const proxy = document.querySelector("#nfseProxy");
+  const accessMode = document.querySelector("#nfseAccessMode");
   const nsu = document.querySelector("#nfseNsu");
   const next = document.querySelector("#nfseNext");
   const message = document.querySelector("#nfseMessage");
@@ -14,6 +13,7 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
   const archiveForm = document.querySelector("#nfseArchiveForm");
   const archiveMonth = document.querySelector("#nfseArchiveMonth");
   const archiveMessage = document.querySelector("#nfseArchiveMessage");
+  const archiveButton = archiveForm.querySelector("button");
   const certificateState = (company) => {
     if (!company?.certificate) return "missing";
     const expires = Date.parse(company.certificate.validTo);
@@ -22,21 +22,25 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
   const statusLabels = { missing: "Sem certificado cadastrado", expired: "Certificado expirado", valid: "Certificado cadastrado" };
   let currentId;
   let busy = false;
+  let exporting = false;
   let continuation = null;
+  let procuratorCount = 0;
+  let preferredProxyId;
 
   function renderControls() {
-    const delegated = auth.value === "proxy";
-    document.querySelector("#nfseProxyField").hidden = !delegated;
-    proxy.disabled = busy || !delegated;
-    auth.disabled = busy;
+    const ownCertificate = certificateState(companyContext.selectedCompany) === "valid";
+    accessMode.textContent = ownCertificate ? "Acesso com certificado próprio"
+      : procuratorCount ? "Acesso automático por procuração" : "Cadastre um procurador no menu principal";
     nsu.disabled = busy;
-    submit.disabled = busy || (delegated ? !proxy.value : certificateState(companyContext.selectedCompany) !== "valid");
+    submit.disabled = busy || exporting || (!ownCertificate && procuratorCount === 0);
     next.disabled = submit.disabled;
     next.hidden = !continuation;
+    archiveButton.disabled = busy || exporting;
   }
 
   function resetResults() {
     continuation = null;
+    preferredProxyId = undefined;
     results.replaceChildren();
     message.textContent = "";
   }
@@ -55,10 +59,8 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
   companyContext.subscribe(({ companies }) => {
     const company = companyContext.selectedCompany;
     const state = certificateState(company);
-    const selectedProxy = proxy.value;
     if (company?.id !== currentId) {
       currentId = company?.id;
-      auth.value = state === "valid" ? "own" : "proxy";
       nsu.value = "0";
       archiveMonth.value = "";
       archiveMessage.textContent = "";
@@ -71,18 +73,13 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
     const expiry = Date.parse(company?.certificate?.validTo);
     document.querySelector("#nfseCertificateExpiry").textContent = Number.isFinite(expiry)
       ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Bahia" }).format(expiry) : "—";
-    const available = companies.filter((entry) => entry.nfseProxy && entry.id !== company?.id && certificateState(entry) === "valid");
-    const placeholder = new Option(available.length ? "Selecione um procurador" : "Nenhum procurador com A1 válido", "");
-    proxy.replaceChildren(placeholder, ...available.map((entry) => new Option(entry.legalName, entry.id)));
-    proxy.value = available.some((entry) => entry.id === selectedProxy) ? selectedProxy : "";
+    procuratorCount = companies.filter((entry) => entry.nfseProxy && entry.id !== company?.id && certificateState(entry) === "valid").length;
     renderControls();
   });
-  for (const control of [auth, proxy, nsu]) control.addEventListener("input", () => {
+  nsu.addEventListener("input", () => {
     resetResults();
     renderControls();
   });
-  document.querySelector("#nfseRegisterProxy").addEventListener("click", () =>
-    document.dispatchEvent(new CustomEvent("company:create-request", { cancelable: true })));
   document.addEventListener("company-module:request", ({ detail }) => {
     if (detail.module === "mdf" || detail.module === "cte") panel.hidden = true;
     if (detail.module !== "nfse") return;
@@ -95,8 +92,12 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
   async function query(start, append) {
     const company = companyContext.selectedCompany;
     if (!company || submit.disabled) return;
-    const proxyId = auth.value === "proxy" ? proxy.value : undefined;
-    if (!append) resetResults();
+    if (!append) {
+      resetResults();
+      archiveMessage.textContent = "";
+      rememberFiscalQuery(company.id, "nfse", []);
+    }
+    const archiveKeys = new Set(fiscalQueryKeys(company.id, "nfse") || []);
     busy = true;
     renderControls();
     message.textContent = "Consultando o Ambiente de Dados Nacional…";
@@ -108,15 +109,21 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
         isActive: () => companyContext.selectedCompany?.id === company.id,
         request: async (cursor) => {
           const response = await fetch(`/api/companies/${encodeURIComponent(company.id)}/nfse/distribution`, {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nsu: cursor, proxyId })
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nsu: cursor, preferredProxyId })
           });
           const data = await response.json();
-          if (!response.ok) throw new Error(data.code ? `${data.error} (${data.code})` : data.error);
+          if (!response.ok) {
+            const attempts = data.attempts?.map(({ name, code }) => code ? `${name} (${code})` : name).join(", ");
+            throw new Error(attempts ? `${data.error} ${attempts}.` : data.code ? `${data.error} (${data.code})` : data.error);
+          }
           return data;
         },
         next: nextCursor
       })) {
         saved += data.savedCount ?? data.documents.length;
+        preferredProxyId = data.proxy?.id;
+        for (const key of data.archiveKeys || data.documents.map((document) => document.key)) archiveKeys.add(key);
+        rememberFiscalQuery(company.id, "nfse", archiveKeys);
         duplicates += data.duplicateCount || 0;
         batches++;
         for (const document of data.documents) {
@@ -144,15 +151,17 @@ export function initializeNfseQueries(companyContext, { onOpen }) {
   archiveForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const company = companyContext.selectedCompany;
-    if (!company) return;
-    const button = archiveForm.querySelector("button");
-    button.disabled = true;
-    archiveMessage.textContent = "Preparando o ZIP dos XMLs salvos…";
+    if (!company || busy || exporting) return;
+    exporting = true;
+    renderControls();
+    const keys = fiscalQueryKeys(company.id, "nfse");
+    const isActive = () => companyContext.selectedCompany?.id === company.id;
+    archiveMessage.textContent = keys ? "Preparando o ZIP dos XMLs da consulta…" : "Preparando o ZIP dos XMLs salvos…";
     try {
-      await downloadFiscalXml(company.id, "nfse", archiveMonth.value);
-      if (company.id === currentId) archiveMessage.textContent = "ZIP disponível para salvar.";
+      const count = await downloadFiscalXml(company.id, "nfse", archiveMonth.value, "zip", isActive, keys);
+      if (isActive()) archiveMessage.textContent = keys ? `ZIP da consulta disponível com ${count} XML(s).` : "ZIP disponível para salvar.";
     } catch (error) {
       if (company.id === currentId) archiveMessage.textContent = error.message;
-    } finally { button.disabled = false; }
+    } finally { exporting = false; renderControls(); }
   });
 }

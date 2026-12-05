@@ -10,7 +10,6 @@ const { installCteRoutes } = require("./src/cteDistribution");
 const { installFiscalArchiveRoutes } = require("./src/fiscalXmlArchive");
 const path = require("path");
 const fs = require("fs/promises");
-const { execFile } = require("child_process");
 const multer = require("multer");
 const XLSX = require("xlsx");
 const { DEFAULT_CONCURRENT_LOOKUPS } = require("./src/consultaDanfe");
@@ -31,7 +30,7 @@ const {
   processAccessKeysWithNsuDistribution
 } = require("./src/nfeDistribution");
 const { extractCandidatesFromPdfFiles } = require("./src/pdfToXml");
-const { resolveUserDataDir } = require("./src/runtimePaths");
+const { resolveUserDataDir, getFiscalDownloadsDir, getLegacyFiscalDownloadsDir } = require("./src/runtimePaths");
 const { processAccessKeysWithSiteFallback } = require("./src/siteFallback");
 const { findLocalXmls } = require("./src/localXml");
 const { createTrace, traceResult } = require("./src/lookupTrace");
@@ -44,12 +43,10 @@ const app = express();
 app.locals.auth = localAuth;
 const preferredPort = Number.parseInt(process.env.PORT, 10) || 3000;
 const allowPortFallback = !process.env.PORT;
-const defaultDownloadsDir =
-  process.env.DOWNLOADS_DIR ||
-  require("./src/runtimePaths").getFiscalDownloadsDir();
 const { getCertificateOrganization, normalizeOrganization } = require("./src/xmlStorage");
-let downloadsDir = defaultDownloadsDir;
-let settingsFilePathPromise = null;
+const downloadsDir = getFiscalDownloadsDir();
+const legacyArchiveRoot = process.env.DOWNLOADS_DIR ? undefined : getLegacyFiscalDownloadsDir();
+let legacyDirectories = legacyArchiveRoot ? [legacyArchiveRoot] : [];
 let diagnosticRunning = false;
 const diagnosticReports = new Map();
 const AUTHOR_UF_CODES = new Set([
@@ -127,66 +124,20 @@ const certificateUpload = createMemoryUpload({
   errorMessage: "Envie um certificado A1 em formato .pfx ou .p12."
 });
 
-async function getSettingsFilePath() {
-  if (!settingsFilePathPromise) {
-    settingsFilePathPromise = resolveUserDataDir().then((userDataDir) =>
-      path.join(userDataDir, ".downloads-dir.json")
-    );
-  }
-
-  return settingsFilePathPromise;
-}
-
-async function loadDownloadsDirSetting() {
-  if (process.env.DOWNLOADS_DIR) {
-    downloadsDir = process.env.DOWNLOADS_DIR;
-    return;
-  }
-
+async function loadLegacyDownloadsDir() {
+  if (!legacyArchiveRoot) return;
   try {
-    const settingsFilePath = await getSettingsFilePath();
+    const settingsFilePath = path.join(await resolveUserDataDir(), ".downloads-dir.json");
     const raw = await fs.readFile(settingsFilePath, "utf8");
     const parsed = JSON.parse(raw);
-
     if (typeof parsed?.downloadsDir === "string" && parsed.downloadsDir.trim()) {
-      downloadsDir = parsed.downloadsDir.trim();
+      legacyDirectories = [...new Set([legacyArchiveRoot, path.resolve(parsed.downloadsDir.trim())])];
     }
   } catch (error) {
     if (error.code !== "ENOENT") {
-      console.warn("Nao foi possivel ler a pasta salva. Usando a pasta padrao.");
+      console.warn("Não foi possível identificar a pasta de XMLs usada anteriormente.");
     }
   }
-}
-
-async function saveDownloadsDirSetting() {
-  if (process.env.DOWNLOADS_DIR) {
-    return;
-  }
-
-  const payload = {
-    downloadsDir,
-    updatedAt: new Date().toISOString()
-  };
-
-  const settingsFilePath = await getSettingsFilePath();
-  await fs.mkdir(path.dirname(settingsFilePath), { recursive: true });
-  await fs.writeFile(settingsFilePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-}
-
-async function updateDownloadsDir(nextDownloadsDir) {
-  if (typeof nextDownloadsDir !== "string" || !nextDownloadsDir.trim()) {
-    throw new Error("Informe uma pasta valida para salvar os XMLs.");
-  }
-
-  await fs.mkdir(nextDownloadsDir, { recursive: true });
-  downloadsDir = nextDownloadsDir.trim();
-  await saveDownloadsDirSetting();
-
-  return downloadsDir;
-}
-
-function escapePowerShellString(value) {
-  return String(value).replaceAll("'", "''");
 }
 
 function startResultStream(res) {
@@ -411,6 +362,8 @@ async function processCandidateBatch({
   res,
   candidates,
   organization,
+  certificate,
+  completionCompanyId,
   processor = processRoutedKeys
 }) {
   const total = candidates.length;
@@ -443,7 +396,14 @@ async function processCandidateBatch({
 
   const requestedKeys = [...candidatesByKey.keys()];
   writeProgressEvent(res, { type: "local-scan" }, { total });
-  const localResults = await findLocalXmls({ keys: requestedKeys, downloadsDir, organization });
+  const localResults = await findLocalXmls({
+    keys: requestedKeys,
+    downloadsDir,
+    organization,
+    legacyDirectories,
+    requireSignatureFor: (key) => Boolean(certificate?.pfx && /^29\d{18}55\d{22}$/.test(key) &&
+      key.slice(6, 14) === certificate.cnpj.slice(0, 8))
+  });
   for (const [key, localResult] of localResults) {
     for (const candidate of candidatesByKey.get(key)) {
       const result = attachCandidateMetadata(localResult, candidate);
@@ -500,58 +460,40 @@ async function processCandidateBatch({
   }
 
   await record({ type: "complete", total });
+  let calendarUpdated = false;
+  if (completionCompanyId && !res.destroyed && results.length === total && total > 0 &&
+      results.every(({ status }) => status === "success")) {
+    try {
+      await app.locals.companyCatalog.recordQueryCompletion(completionCompanyId);
+      calendarUpdated = true;
+    } catch {
+      console.warn("Não foi possível registrar a conclusão da consulta no calendário.");
+    }
+  }
   writeStreamEvent(res, {
     type: "complete",
     results,
     total,
     traceFilePath: trace?.filePath,
-    traceError
-  });
-}
-
-function openDownloadsDirPicker(initialPath) {
-  const script = `
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = 'Selecione a pasta para salvar os XMLs'
-$dialog.UseDescriptionForTitle = $true
-$dialog.ShowNewFolderButton = $true
-$dialog.SelectedPath = '${escapePowerShellString(initialPath)}'
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output $dialog.SelectedPath
-}
-`;
-
-  return new Promise((resolve, reject) => {
-    execFile(
-      "powershell",
-      ["-NoProfile", "-STA", "-Command", script],
-      {
-        windowsHide: true,
-        maxBuffer: 1024 * 1024
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          reject(new Error(stderr.trim() || error.message || "Falha ao abrir o seletor de pasta."));
-          return;
-        }
-
-        resolve(stdout.trim());
-      }
-    );
+    traceError,
+    calendarUpdated
   });
 }
 
 app.use(express.json({ limit: "12mb" }));
 installAuth(app);
 installCompanyRoutes(app);
-installNoteInventoryRoutes(app, { getDownloadsDir: () => downloadsDir });
-installKeyCollectionRoutes(app);
-installMdfeRoutes(app);
-installNfseRoutes(app);
-installCteRoutes(app);
-installFiscalArchiveRoutes(app, { getDownloadsDir: () => downloadsDir });
+const fiscalPaths = { getDownloadsDir: () => downloadsDir, getLegacyDirectories: () => legacyDirectories,
+  archiveRoot: downloadsDir, legacyArchiveRoot };
+installNoteInventoryRoutes(app, fiscalPaths);
+const getKeyCollection = installKeyCollectionRoutes(app);
+installMdfeRoutes(app, fiscalPaths);
+installNfseRoutes(app, fiscalPaths);
+installCteRoutes(app, fiscalPaths);
+installFiscalArchiveRoutes(app, {
+  ...fiscalPaths,
+  getNfeCalendarEvidence: (filters) => getKeyCollection().calendarEvidence(filters)
+});
 app.use(express.static(path.join(__dirname, "public")));
 
 app.post("/api/lookup-reports", async (req, res) => {
@@ -715,6 +657,7 @@ app.post("/api/process", async (req, res) => {
         sourceType: "manual",
         status: "pending"
       })),
+      certificate,
       processor: certificate ? buildCertificateProcessor(certificate) : processRoutedKeys
     });
     return res.end();
@@ -791,10 +734,19 @@ app.post("/api/process-items", async (req, res) => {
   }
 
   try {
+    const organization = normalizeOrganization(req.body?.organization);
+    const completionCompanyId = req.body?.completionCompanyId;
+    if (completionCompanyId !== undefined) {
+      const { companies } = await app.locals.companyCatalog.list();
+      if (!organization.cnpj || !companies.some(({ id, cnpj }) => id === completionCompanyId && cnpj === organization.cnpj)) {
+        return res.status(400).json({ error: "A empresa do calendário não corresponde ao CNPJ consultado." });
+      }
+    }
     await fs.mkdir(downloadsDir, { recursive: true });
     await processCandidateBatch({
       res,
-      organization: normalizeOrganization(req.body?.organization),
+      organization,
+      completionCompanyId,
       candidates,
       processor: processRoutedKeys
     });
@@ -834,6 +786,7 @@ app.post("/api/process-pdfs", pdfUpload.array("pdfs", 20), async (req, res) => {
       res,
       organization: certificate ? getCertificateOrganization(certificate) : normalizeOrganization(req.body?.organization),
       candidates,
+      certificate,
       processor: certificate ? buildCertificateProcessor(certificate) : processRoutedKeys
     });
     return res.end();
@@ -879,6 +832,7 @@ app.post(
         res,
         organization: certificate ? getCertificateOrganization(certificate) : normalizeOrganization(req.body?.organization),
         candidates,
+        certificate,
         processor: certificate ? buildCertificateProcessor(certificate) : processRoutedKeys
       });
       return res.end();
@@ -986,44 +940,6 @@ app.post("/api/certificate-fallback-report.xlsx", (req, res) => {
   return res.send(buffer);
 });
 
-app.post("/api/select-downloads-dir", async (_req, res) => {
-  try {
-    const selectedDir = await openDownloadsDirPicker(downloadsDir);
-
-    if (!selectedDir) {
-      return res.json({
-        canceled: true,
-        downloadsDir
-      });
-    }
-
-    await updateDownloadsDir(selectedDir);
-
-    return res.json({
-      canceled: false,
-      downloadsDir
-    });
-  } catch (error) {
-    return res.status(500).json({
-      error: error.message || "Falha ao selecionar a pasta."
-    });
-  }
-});
-
-app.post("/api/downloads-dir", async (req, res) => {
-  try {
-    const updatedDownloadsDir = await updateDownloadsDir(req.body?.downloadsDir);
-
-    return res.json({
-      downloadsDir: updatedDownloadsDir
-    });
-  } catch (error) {
-    return res.status(400).json({
-      error: error.message || "Falha ao atualizar a pasta."
-    });
-  }
-});
-
 app.get("/api/config", (_req, res) => {
   res.json({
     downloadsDir,
@@ -1057,7 +973,8 @@ app.use((error, _req, res, _next) => {
 });
 
 async function startServer() {
-  await loadDownloadsDirSetting();
+  await loadLegacyDownloadsDir();
+  await fs.mkdir(downloadsDir, { recursive: true });
 
   return new Promise((resolve, reject) => {
     const server = app.listen(preferredPort, "127.0.0.1");
@@ -1103,8 +1020,5 @@ if (require.main === module) {
 module.exports = {
   app,
   startServer,
-  loadDownloadsDirSetting,
-  saveDownloadsDirSetting,
-  updateDownloadsDir,
   downloadsDir
 };

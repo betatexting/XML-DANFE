@@ -47,13 +47,15 @@ const fallbackDialogList = document.querySelector("#fallbackDialogList");
 const fallbackDialogCopy = document.querySelector("#fallbackDialogCopy");
 const REPORT_STORAGE_KEY = "consultaDanfe:lastReport";
 const LOOKUP_MODE_LABELS = {
+  "nfe-portal-svrs": "Portal autenticado da SVRS",
   "local-file": "Arquivo local",
-  "http-direct": "API direta",
-  "site-fallback": "Fallback do site",
+  "http-direct": "API do Consulta DANFE",
+  "site-fallback": "Site do Consulta DANFE",
   "nfe-distribution-certificate": "SEFAZ com certificado",
   "nfe-distribution-nsu": "SEFAZ por NSU"
 };
 const DOWNLOAD_METHOD_LABELS = {
+  "nfe-portal-svrs": "XML assinado baixado no portal da SVRS",
   "local-file": "Ja disponivel na pasta",
   "certificate-key": "Baixada com certificado — consulta por chave",
   "certificate-nsu": "Baixada com certificado — distribuicao NSU",
@@ -1197,12 +1199,12 @@ async function runCertificateFallbackChain({ state, label, certificatePayload })
   }
 
   failedItems = getFailedKeyResults(mergedResults).filter((result) =>
-    ["nfe-distribution-certificate", "nfe-distribution-nsu"].includes(result.lookupMode));
+    ["nfe-distribution-certificate", "nfe-distribution-nsu", "nfe-portal-svrs"].includes(result.lookupMode));
   if (failedItems.length > 0) {
-    summary.textContent = `Consultando sem certificado ${failedItems.length} chave(s)...`;
+    summary.textContent = `Tentando o Consulta DANFE para ${failedItems.length} chave(s) pendente(s)...`;
     clearResults(
-      "Fallback sem certificado...",
-      "As chaves ainda sem XML completo estao sendo consultadas pela API convencional."
+      "Última tentativa pelo Consulta DANFE",
+      "As rotas oficiais aplicáveis terminaram. O Consulta DANFE será usado nas chaves pendentes."
     );
 
     try {
@@ -1376,6 +1378,23 @@ async function finalizeCompletedRound({
         }
       : fallbackState;
 
+  const targetCnpj = activeOrganization?.cnpj || certificateState?.formattedCnpj?.replace(/\D/g, "");
+  const successful = finalState.results.filter(({ status, key }) => status === "success" && /^\d{20}55\d{22}$/.test(key));
+  if (targetCnpj || successful.some(({ companyCnpj }) => companyCnpj)) {
+    try {
+      const { rememberFiscalQuery } = await import("./fiscal-xml-download.js");
+      const response = await fetch("/api/companies", { cache: "no-store" });
+      if (response.ok) {
+        const { companies } = await response.json();
+        for (const company of companies) {
+          const keys = successful.filter(({ companyCnpj }) => (companyCnpj || targetCnpj) === company.cnpj)
+            .map(({ key }) => key);
+          if (keys.length || (targetCnpj && targetCnpj === company.cnpj)) rememberFiscalQuery(company.id, "nfe", keys);
+        }
+      }
+    } catch { /* The consultation report remains available if the company catalog is unavailable. */ }
+  }
+
   let traceFilePath = "";
   let traceError = "";
   try {
@@ -1457,77 +1476,6 @@ async function loadConfig() {
     if (lookupPerformanceSummary) {
       lookupPerformanceSummary.textContent = "Nao foi possivel carregar o status do motor.";
     }
-  }
-}
-
-async function saveDownloadsDir(nextDownloadsDir) {
-  const response = await fetch("/api/downloads-dir", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      downloadsDir: nextDownloadsDir
-    })
-  });
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw new Error(data.error || "Nao foi possivel atualizar a pasta.");
-  }
-
-  return data.downloadsDir;
-}
-
-async function selectDownloadsDir() {
-  if (!downloadsDirField || downloadsDirField.classList.contains("is-loading")) {
-    return;
-  }
-
-  const previousLabel = downloadsDirField.textContent;
-  downloadsDirField.classList.add("is-loading");
-  downloadsDirField.setAttribute("aria-busy", "true");
-  setDownloadsDirDisplay("Selecionando pasta...");
-
-  try {
-    if (desktopApi?.isDesktop) {
-      const selection = await desktopApi.selectDownloadsDir();
-
-      if (selection?.canceled) {
-        setDownloadsDirDisplay(previousLabel);
-        summary.textContent = "Selecao de pasta cancelada.";
-        return;
-      }
-
-      const updatedDownloadsDir = await saveDownloadsDir(selection.filePath);
-      setDownloadsDirDisplay(updatedDownloadsDir || previousLabel);
-      summary.textContent = "Pasta de salvamento atualizada.";
-      return;
-    }
-
-    const response = await fetch("/api/select-downloads-dir", {
-      method: "POST"
-    });
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.error || "Nao foi possivel selecionar a pasta.");
-    }
-
-    setDownloadsDirDisplay(data.downloadsDir || previousLabel);
-
-    if (data.canceled) {
-      summary.textContent = "Selecao de pasta cancelada.";
-      return;
-    }
-
-    summary.textContent = "Pasta de salvamento atualizada.";
-  } catch (error) {
-    setDownloadsDirDisplay(previousLabel);
-    summary.textContent = error.message || "Erro ao selecionar a pasta.";
-  } finally {
-    downloadsDirField.classList.remove("is-loading");
-    downloadsDirField.removeAttribute("aria-busy");
   }
 }
 
@@ -2098,16 +2046,6 @@ if (closeCertificateReportButton) {
 
 if (downloadCertificateReportButton) {
   downloadCertificateReportButton.addEventListener("click", downloadCertificateReportXlsx);
-}
-
-if (downloadsDirField) {
-  downloadsDirField.addEventListener("click", selectDownloadsDir);
-  downloadsDirField.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      selectDownloadsDir();
-    }
-  });
 }
 
 if (windowMinimizeButton && desktopApi?.isDesktop) {

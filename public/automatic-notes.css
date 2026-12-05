@@ -46,6 +46,10 @@
 .mdfe-filter { display: grid; gap: 4px; max-width: 300px; }
 .mdfe-message { margin: 8px 0; }
 .mdfe-message:empty { display: none; }
+.nfe-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 8px 0; }
+.nfe-progress progress { flex: 1 1 180px; width: 100%; height: 12px; accent-color: #75d6de; }
+.nfe-progress span { color: #b9cbd0; font-variant-numeric: tabular-nums; }
+.nfe-progress span:empty { display: none; }
 .mdfe-table-scroll { overflow: auto; max-height: 240px; }
 .fiscal-query-panel table { width: 100%; border-collapse: collapse; text-align: left; }
 .fiscal-query-panel th, .fiscal-query-panel td { padding: 7px 9px; border-bottom: 1px solid #50727a; vertical-align: top; }
@@ -102,3 +106,37 @@
 .note-popover .company-option { color: #e5e6e7; }
 .note-popover .company-option:hover, .note-popover .company-option[aria-selected="true"] { background: #5f5c22; }
 #noteSelectLabel { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.calendar-results { position: absolute; inset: 60px 20px auto 84px; height: calc(100svh - 160px); display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; color: #d6d3d6; background: #131214; font: 13px/1.35 Consolas, "Lucida Console", monospace; -webkit-app-region: no-drag; }
+.calendar-results[hidden], #calendarCompanyOptions[hidden] { display: none; }
+.calendar-results-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 18%); }
+.calendar-company-picker, .calendar-type-picker { position: relative; min-width: 0; }
+.calendar-company-picker::after, .calendar-type-picker::after { content: "▾"; position: absolute; right: 9px; top: 7px; color: #ff245b; pointer-events: none; }
+.calendar-results input, .calendar-results select { width: 100%; height: 35px; box-sizing: border-box; padding: 5px 24px 5px 10px; color: inherit; background: #171517; border: 1px solid #8a8489; border-radius: 0; font: inherit; }
+.calendar-results select { appearance: none; border-left: 0; }
+.calendar-results input:focus-visible, .calendar-results select:focus-visible, .calendar-results button:focus-visible { outline: 2px solid #ff4c7b; outline-offset: -2px; }
+#calendarCompanyOptions { position: absolute; inset: 100% 0 auto; z-index: 4; max-height: 185px; overflow: auto; border: 1px solid #8a8489; background: #201b20; }
+#calendarCompanyOptions button, #calendarCompanyOptions p { display: block; box-sizing: border-box; width: 100%; padding: 8px 10px; margin: 0; text-align: left; overflow-wrap: anywhere; }
+.calendar-results button { border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+#calendarCompanyOptions button:hover, #calendarCompanyOptions button.is-focused, #calendarCompanyOptions button[aria-selected="true"] { background: #482132; }
+#calendarPeriodResult { margin: 0; color: #bcb5bc; }
+.calendar-results-scroll { min-height: 0; flex: 1; overflow: auto; border: 1px solid #8a8489; }
+.calendar-results table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+.calendar-results th, .calendar-results td { padding: 7px 10px; border-right: 1px solid #716971; border-bottom: 1px solid #716971; white-space: nowrap; }
+.calendar-results th:last-child, .calendar-results td:last-child { border-right: 0; }
+.calendar-results th { position: sticky; z-index: 1; top: 0; font-weight: normal; background: #211b21; }
+.calendar-results th button { padding: 0; text-align: left; }
+.calendar-results th button span { color: #ff668d; }
+.calendar-results tbody tr:hover { background: #251a22; }
+.calendar-results tr[data-missing="true"] td:nth-child(2) { color: #ffd6dd; text-shadow: 0 0 5px #ff244e, 0 0 10px #d61739; }
+.calendar-comparison-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+#calendarSourceStatus { margin: 0; color: #bcb5bc; }
+.calendar-comparison-controls button, .calendar-captcha button { border: 1px solid #8a8489; padding: 4px 8px; white-space: nowrap; }
+.calendar-comparison-controls button:disabled, .calendar-captcha button:disabled { opacity: .55; cursor: default; }
+.calendar-captcha { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.calendar-captcha[hidden] { display: none; }
+.calendar-captcha img { max-width: 150px; max-height: 50px; align-self: center; }
+.calendar-captcha input { width: 110px; padding: 5px; }
+@media (max-width: 520px) {
+  .calendar-results { right: 10px; left: 66px; gap: 8px; font-size: 12px; }
+  .calendar-results th, .calendar-results td { padding-inline: 7px; }
+}

@@ -1,6 +1,6 @@
 import { companyContext } from "./company-context.js";
 import { calendarToday } from "./calendar-period-model.mjs";
-import { downloadFiscalXml } from "./fiscal-xml-download.js";
+import { downloadFiscalXml, fiscalQueryKeys, rememberFiscalQuery } from "./fiscal-xml-download.js";
 const desktop = window.consultaDanfeDesktop;
 if (desktop?.isDesktop) {
   document.body.classList.add("is-desktop");
@@ -28,7 +28,9 @@ fiscalForm.addEventListener("submit", async (event) => {
   button.disabled = true;
   fiscalMessage.textContent = "Preparando o ZIP dos XMLs salvos…";
   try {
-    await downloadFiscalXml(company, document.querySelector("#sheetFiscalType").value, document.querySelector("#sheetFiscalMonth").value);
+    const type = document.querySelector("#sheetFiscalType").value;
+    await downloadFiscalXml(company, type, document.querySelector("#sheetFiscalMonth").value, "zip",
+      () => companySelect.value === company, fiscalQueryKeys(company, type));
     if (companySelect.value === company) fiscalMessage.textContent = "ZIP disponível para salvar.";
   } catch (error) {
     if (companySelect.value === company) fiscalMessage.textContent = error.message;
@@ -112,6 +114,7 @@ cteForm.addEventListener("submit", async (event) => {
   try {
     const data = await post(url + "/situation", { key });
     if (version !== cteVersion) return;
+    rememberFiscalQuery(companySelect.value, "cte", data.nsu ? [key] : []);
     const detail = `SEFAZ (${data.status}) — ${data.reason}${data.protocol ? ` · Protocolo ${data.protocol}` : ""}`;
     showCteFeedback("complete", "Consulta finalizada", detail);
     for (const fiscalEvent of data.events) {
@@ -139,6 +142,7 @@ cteCollect.addEventListener("click", async () => {
   try {
     const data = await post(cteUrl());
     if (version !== cteVersion) return;
+    if (!data.waiting) rememberFiscalQuery(companySelect.value, "cte", (data.batchDocuments || data.newDocuments || data.documents).map(({ key }) => key));
     renderCteKeys(data.documents);
     const next = Date.parse(data.nextAllowedAt);
     const readyAt = Number.isFinite(next) ? new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Bahia" }).format(next) : "";
@@ -165,10 +169,11 @@ function renderJob(job) {
   const terminal = done.has(job.status);
   const title = successful.has(job.status) ? "Consulta finalizada" :
     terminal ? (job.status === "failed" ? "Consulta falhou" : labels[job.status]) :
-    job.status === "awaiting_captcha" ? "Aguardando código da imagem" : "Consultando NF-e";
+    job.recognizingCaptcha ? "Reconhecendo o código da imagem" :
+    job.challenge ? "Aguardando código da imagem" : "Consultando NF-e";
   const reason = job.code === "login_timeout" ? "O portal não confirmou o login no prazo esperado." : errors[job.code];
   showCollectionFeedback(terminal ? (successful.has(job.status) ? "complete" : "error") : "pending", title,
-    `${loginStages[job.status] || labels[job.status] || "Coleta em andamento"}. ${job.sheetCount} planilha(s), ${job.keyCount} chave(s) novas, ${job.duplicateCount} duplicada(s).${job.code ? " " + (reason || `Motivo: ${job.code}.`) : ""}`);
+    `${job.recognizingCaptcha ? "OCR em andamento" : loginStages[job.status] || labels[job.status] || "Coleta em andamento"}. ${job.sheetCount} planilha(s), ${job.keyCount} chave(s) novas, ${job.duplicateCount} duplicada(s).${job.code ? " " + (reason || `Motivo: ${job.code}.`) : ""}`);
   cancel.hidden = done.has(job.status); collect.disabled = !done.has(job.status) || !valid();
   currentChallenge = job.challenge || null; challenge.hidden = !currentChallenge;
   if (currentChallenge) document.querySelector("#sheetCaptchaImage").src = currentChallenge.image;

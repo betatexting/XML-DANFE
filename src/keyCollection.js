@@ -9,7 +9,7 @@ const terminal = new Set(["completed", "partial", "empty", "failed", "cancelled"
 function validateRange(from, to) {
   if (typeof from !== "string" || typeof to !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || isoDate(from) !== from || isoDate(to) !== to || from > to || Date.parse(to) - Date.parse(from) > 366 * 86400000) throw Object.assign(new Error("Informe um período válido de até 367 dias."), { status: 400 });
 }
-function createKeyCollection({ root = path.join(getUserDataDir(), "key-collections"), catalog, getCredentials, collector = collectSefazBa, captchaTimeout = 180000 } = {}) {
+function createKeyCollection({ root = path.join(getUserDataDir(), "key-collections"), catalog, getCredentials, collector = collectSefazBa, recognizeCaptcha = readCaptcha, captchaTimeout = 180000 } = {}) {
   const file = path.join(root, "index.json"), active = new Map(), challenges = new Map();
   let state, ready, queue = Promise.resolve();
   const snapshotJob = (job) => ({ ...job, events: job.events.slice(-100) });
@@ -49,29 +49,32 @@ function createKeyCollection({ root = path.join(getUserDataDir(), "key-collectio
         solveCaptcha: ({ image, attempt, direction }) => new Promise((resolve, reject) => {
           const abort = () => finish(null, new PortalError("cancelled", "Coleta cancelada."));
           const timer = setTimeout(() => finish(null, new PortalError("captcha_timeout", "O prazo para informar o código da imagem terminou.")), captchaTimeout);
+          let settled = false;
           function finish(value, error) {
+            if (settled) return;
+            settled = true;
             clearTimeout(timer);
             controller.signal.removeEventListener("abort", abort);
             if (challenges.get(job.id) === challenge) challenges.delete(job.id);
-            fs.rm(path.join(root, "captcha.png"), { force: true }).catch(() => {});
             if (error) reject(error);
             else resolve(value);
           }
-          const challenge = { token: randomUUID(), image, attempt, direction, answer: (value) => finish(value) };
+          const base64Match = /^data:image\/(?:png|jpeg|jpg|gif|bmp|webp);base64,(.+)$/i.exec(image);
+          const challenge = { token: randomUUID(), image, attempt, direction, recognizing: Boolean(base64Match && attempt === 1), answer: (value) => finish(value) };
           if (controller.signal.aborted) { finish(null, new PortalError("cancelled", "Coleta cancelada.")); return; }
           controller.signal.addEventListener("abort", abort, { once: true });
           challenges.set(job.id, challenge);
 
-          const base64Match = /^data:image\/(?:png|jpeg|jpg|gif|bmp|webp);base64,(.+)$/i.exec(image);
-          if (!base64Match) return;
-          const captchaPath = path.join(root, "captcha.png");
+          if (!challenge.recognizing) return;
+          const captchaPath = path.join(root, `captcha-${challenge.token}.png`);
           fs.mkdir(root, { recursive: true })
             .then(() => fs.writeFile(captchaPath, Buffer.from(base64Match[1], "base64"), { mode: 0o600 }))
-            .then(() => readCaptcha(captchaPath, { timeout: 30000 }))
-            .then((answer) => finish(answer))
+            .then(() => settled ? undefined : recognizeCaptcha(captchaPath, { timeout: 30000 }))
+            .then((answer) => { if (!settled) finish(answer); })
             .catch(() => {
-              // Mantém o desafio disponível para resposta manual quando o OCR falhar.
-            });
+              if (!settled) challenge.recognizing = false;
+            })
+            .finally(() => fs.rm(captchaPath, { force: true }).catch(() => {}));
         }),
         onFile: async ({ direction, from, to, filename, buffer, mdfe }) => {
           await event(job.id, "importing", { direction, from, to });
@@ -113,7 +116,7 @@ function createKeyCollection({ root = path.join(getUserDataDir(), "key-collectio
         const current = state.jobs.find((entry) => entry.id === job.id);
         current.status = controller.signal.aborted ? "cancelled" : current.sheetCount ? "partial" : "failed";
         const safeCodes = ["credentials_unavailable", "cancelled", "captcha_timeout", "captcha_required", "captcha_rejected", "browser_unavailable", "portal_unavailable", "login_not_found", "selector_changed", "invalid_credentials", "login_timeout", "session_expired", "record_limit", "query_timeout", "download_failed", "unexpected_download", "download_too_large", "spreadsheet_invalid", "portal_navigation_failed", "unexpected_origin", "portal_alert"];
-        current.code = [...safeCodes, "portal_tls_error"].includes(error.code) ? error.code : "collection_failed";
+        current.code = [...safeCodes, "portal_tls_error", "captcha_image_unavailable"].includes(error.code) ? error.code : "collection_failed";
         current.finishedAt = new Date().toISOString();
         current.events.push({ at: current.finishedAt, stage: current.status, code: current.code }); await persist();
       }).catch(() => {});
@@ -144,6 +147,36 @@ function createKeyCollection({ root = path.join(getUserDataDir(), "key-collectio
         jobs: state.jobs.filter((job) => job.companyId === companyId && job.from >= from && job.to <= to).slice(-50).reverse().map(snapshotJob)
       }));
     },
+    keys: ({ companyId, from, to }) => {
+      validateRange(from, to);
+      return run(async () => [...new Set(state.sheets
+        .filter((sheet) => sheet.companyId === companyId && sheet.from <= to && sheet.to >= from)
+        .flatMap((sheet) => sheet.records.filter(({ authorizationDate }) =>
+          !authorizationDate || (authorizationDate >= from && authorizationDate <= to)).map(({ key }) => key)))]);
+    },
+    calendarEvidence: ({ companyId, from, to }) => {
+      validateRange(from, to);
+      return run(async () => {
+        const covers = (job) => job.companyId === companyId && job.from <= from && job.to >= to &&
+          ["completed", "empty"].includes(job.status) && Number.isFinite(Date.parse(job.finishedAt)) &&
+          ["entradas", "saidas"].every((direction) => job.directions?.includes(direction));
+        const complete = state.jobs.filter(covers).sort((a, b) => b.finishedAt.localeCompare(a.finishedAt))[0];
+        const activeJob = state.jobs.find((job) => job.companyId === companyId && job.from <= from && job.to >= to &&
+          !terminal.has(job.status) && ["entradas", "saidas"].every((direction) => job.directions?.includes(direction)));
+        const documents = new Map();
+        for (const sheet of state.sheets) {
+          if (sheet.companyId !== companyId || sheet.from > to || sheet.to < from) continue;
+          if (complete && sheet.jobId !== complete.id && sheet.createdAt <= complete.finishedAt) continue;
+          for (const record of sheet.records) {
+            const date = record.authorizationDate;
+            const inPeriod = date ? date >= from && date <= to : sheet.from >= from && sheet.to <= to;
+            if (!inPeriod || !/^\d{20}55\d{22}$/.test(record.key)) continue;
+            documents.set(record.key, { key: record.key, type: "nfe", direction: sheet.direction === "saidas" ? "saida" : "entrada" });
+          }
+        }
+        return { documents: [...documents.values()], completeAt: complete?.finishedAt || null, jobId: activeJob?.id || null };
+      });
+    },
     sheet: (id, companyId, { allRecords = false } = {}) => run(async () => {
       const sheet = state.sheets.find((entry) => entry.id === id && entry.companyId === companyId);
       if (!sheet) throw Object.assign(new Error("Planilha não encontrada para a empresa selecionada."), { status: 404 });
@@ -153,11 +186,12 @@ function createKeyCollection({ root = path.join(getUserDataDir(), "key-collectio
       const job = state.jobs.find((entry) => entry.id === id);
       if (!job) throw Object.assign(new Error("Coleta não encontrada."), { status: 404 });
       const challenge = challenges.get(id);
-      return { ...snapshotJob(job), challenge: challenge ? { token: challenge.token, image: challenge.image, attempt: challenge.attempt } : null };
+      return { ...snapshotJob(job), recognizingCaptcha: challenge?.recognizing === true,
+        challenge: challenge && !challenge.recognizing ? { token: challenge.token, image: challenge.image, attempt: challenge.attempt } : null };
     }),
     answer: (id, token, answer) => run(async () => {
       const challenge = challenges.get(id);
-      if (!challenge || challenge.token !== token || typeof answer !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(answer)) throw Object.assign(new Error("O código expirou ou não é válido. Atualize a coleta."), { status: 400 });
+      if (!challenge || challenge.recognizing || challenge.token !== token || typeof answer !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(answer)) throw Object.assign(new Error("O código expirou ou não é válido. Atualize a coleta."), { status: 400 });
       challenge.answer(answer); return { ok: true };
     }),
     cancel: (id) => run(async () => {
@@ -171,6 +205,7 @@ function installKeyCollectionRoutes(app) {
   const service = () => app.locals.keyCollection ||= createKeyCollection({ catalog: app.locals.companyCatalog, getCredentials: (id) => app.locals.companyCatalog.loadPortalCredentials(id, { encryption: app.locals.companyCredentialEncryption }) });
   const wrap = (action) => async (req, res) => { res.set("Cache-Control", "no-store"); try { await action(req, res, service()); } catch (error) { res.status(error.status || 500).json({ error: error.status ? error.message : "Não foi possível acessar a coleta de planilhas." }); } };
   app.get("/api/key-sheets", wrap(async (req, res, api) => res.json(await api.list(req.query))));
+  app.get("/api/key-sheet-keys", wrap(async (req, res, api) => res.json({ keys: await api.keys(req.query) })));
   app.get("/api/key-sheets/:id", wrap(async (req, res, api) => { const { relativeFile, filePath, ...sheet } = await api.sheet(req.params.id, req.query.companyId); res.json(sheet); }));
   app.get("/api/key-sheets/:id/file", wrap(async (req, res, api) => { const sheet = await api.sheet(req.params.id, req.query.companyId); res.download(sheet.filePath, sheet.sourceName); }));
   app.get("/api/key-sheets/:id/mdfe-events", wrap(async (req, res, api) => {
@@ -203,5 +238,6 @@ function installKeyCollectionRoutes(app) {
   app.get("/api/key-collections/:id", wrap(async (req, res, api) => res.json(await api.job(req.params.id))));
   app.post("/api/key-collections/:id/captcha", wrap(async (req, res, api) => res.json(await api.answer(req.params.id, req.body?.token, req.body?.answer))));
   app.post("/api/key-collections/:id/cancel", wrap(async (req, res, api) => res.json(await api.cancel(req.params.id))));
+  return service;
 }
 module.exports = { createKeyCollection, installKeyCollectionRoutes, validateRange };

@@ -24,7 +24,7 @@ function encryption() {
 const input = { legalName: 'Empresa cadastrada', code: '', documentType: 'cnpj', document: '14.078.646/0001-04', stateRegistration: '', portalLogin: 'acesso-portal-teste', portalPassword: 'senha-portal-teste' };
 test('company registration requires fields, prevents duplicates and encrypts portal credentials without exposing them', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'company-registration-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.after(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const filePath = path.join(directory, 'companies.json'), catalog = createCompanyCatalog({ filePath }), cipher = encryption();
   for (const field of ['legalName', 'document', 'portalLogin', 'portalPassword']) await assert.rejects(catalog.create({ ...input, [field]: '' }, { encryption: cipher }));
   await assert.rejects(catalog.create(input, { encryption: { isEncryptionAvailable: () => false } }));
@@ -97,6 +97,7 @@ test('registration form opens separately, validates, saves and adapts to small w
   });
   await page.addInitScript(() => { window.consultaDanfeDesktop = {
     isDesktop: true, createCompany: (data) => window.saveCompanyFixture(data), closeWindow: () => window.close(), minimizeWindow() {},
+    openCompanyRegistration: ({ proxy }) => window.location.assign(proxy ? "/cadastro-empresa?proxy=1" : "/cadastro-empresa"),
     async selectCompanyCertificate() { window.selections = (window.selections || 0) + 1; return window.selections === 1 ? { canceled: true } : { token: 'fixture-token', fileName: 'fixture.pfx' }; },
     async clearCompanyCertificate() { window.clears = (window.clears || 0) + 1; return { ok: true }; }
   }; });
@@ -148,5 +149,23 @@ test('registration form opens separately, validates, saves and adapts to small w
   const button = await page.locator('#registrationSave').boundingBox();
   assert.ok(button.y >= 0 && button.y + button.height <= 440);
   await page.screenshot({ path: path.join(artifacts, 'registration-small.png'), omitBackground: true });
+  await page.goto(base + '/menu');
+  const folder = page.getByRole('button', { name: 'Procuradores de NFS-e' });
+  const folderBounds = await folder.boundingBox();
+  const sheetsBounds = await page.locator('#keySheetsButton').boundingBox();
+  assert.ok(folderBounds.y >= sheetsBounds.y + sheetsBounds.height);
+  await folder.click();
+  await page.getByRole('heading', { name: 'Procuradores de NFS-e' }).waitFor();
+  assert.equal(await page.locator('#companyPortalLogin').isVisible(), false);
+  await page.locator('#companyLegalName').fill(input.legalName);
+  await page.locator('#companyDocument').fill(input.document);
+  await page.locator('#registrationImportCertificate').click();
+  await page.locator('#registrationImportCertificate').click();
+  await page.locator('#companyCertificatePassword').fill(certificateFixtures.password);
+  await page.getByRole('button', { name: 'Salvar procurador' }).click();
+  await page.locator('#procuratorOrder').getByText(input.legalName).waitFor();
+  const { companies } = await app.locals.companyCatalog.list();
+  assert.equal(companies.length, 1);
+  assert.equal(companies[0].nfseProxy, true);
   assert.deepEqual(errors, []);
 });

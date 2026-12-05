@@ -2,7 +2,6 @@ const { chromium } = require("playwright-core");
 const { parseXml } = require("./localXml");
 
 const PORTAL_URL = "https://dfe-portal.svrs.rs.gov.br/MDFESSL/DownloadXMLDFe";
-const origin = new URL(PORTAL_URL).origin;
 const maxBytes = 4 * 1024 * 1024;
 const timeout = 15000;
 const child = (node, name) => node?.children.find((item) => item.name === name);
@@ -49,7 +48,8 @@ async function readDownload(download) {
   return Buffer.concat(chunks, size);
 }
 
-async function downloadOwnManifest(key, certificate, { launch = launchBrowser } = {}) {
+async function downloadPortalXml(key, certificate, { launch = launchBrowser, portalUrl = PORTAL_URL, validate = validateManifestXml } = {}) {
+  const origin = new URL(portalUrl).origin;
   const browser = await launch();
   try {
     const context = await browser.newContext({
@@ -62,7 +62,7 @@ async function downloadOwnManifest(key, certificate, { launch = launchBrowser } 
     });
     const page = await context.newPage();
     page.setDefaultTimeout(timeout);
-    const response = await page.goto(PORTAL_URL, { waitUntil: "domcontentloaded", timeout })
+    const response = await page.goto(portalUrl, { waitUntil: "domcontentloaded", timeout })
       .catch((cause) => { throw Object.assign(downloadError("mdfe_portal_access_failed"), { cause }); });
     const httpStatus = response?.status();
     if (httpStatus === 429) throw Object.assign(downloadError("mdfe_portal_rate_limited"), { httpStatus });
@@ -85,14 +85,14 @@ async function downloadOwnManifest(key, certificate, { launch = launchBrowser } 
     if (await button.count() !== 1) throw downloadError("mdfe_form_unidentified");
     await input.fill(key);
     const result = Promise.any([
-      page.waitForEvent("download", { timeout }).then(readDownload).then((buffer) => validateManifestXml(buffer, key)),
+      page.waitForEvent("download", { timeout }).then(readDownload).then((buffer) => validate(buffer, key)),
       page.waitForResponse((item) => {
         if (!item.ok() || new URL(item.url()).origin !== origin) return false;
         const type = item.headers()["content-type"] || "";
         return /^(?:application|text)\/(?:[\w.+-]+\+)?xml\b/i.test(type);
       }, { timeout }).then(async (item) => {
         if (Number(item.headers()["content-length"]) > maxBytes) throw downloadError("mdfe_xml_invalid");
-        return validateManifestXml(await item.body(), key);
+        return validate(await item.body(), key);
       }),
       rateLimitMessage.waitFor({ state: "visible", timeout }).then(() => downloadError("mdfe_portal_rate_limited")),
       certificateMismatch.waitFor({ state: "visible", timeout }).then(() => downloadError("mdfe_certificate_not_authorized"))
@@ -113,4 +113,8 @@ async function downloadOwnManifest(key, certificate, { launch = launchBrowser } 
   }
 }
 
-module.exports = { PORTAL_URL, downloadOwnManifest, validateManifestXml };
+function downloadOwnManifest(key, certificate, { launch } = {}) {
+  return downloadPortalXml(key, certificate, { launch });
+}
+
+module.exports = { PORTAL_URL, downloadOwnManifest, downloadPortalXml, validateManifestXml };

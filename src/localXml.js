@@ -12,7 +12,7 @@ function parseXml(xml) {
   parser.ondoctype = () => { throw new Error("DOCTYPE nao aceito."); };
   parser.onerror = (error) => { throw error; };
   parser.onopentag = (tag) => {
-    const node = { name: tag.local.toLowerCase(), attributes: tag.attributes, children: [], text: "" };
+    const node = { name: tag.local.toLowerCase(), namespace: tag.uri, attributes: tag.attributes, children: [], text: "" };
     if (stack.length) stack[stack.length - 1].children.push(node);
     else roots.push(node);
     stack.push(node);
@@ -29,13 +29,16 @@ function parseXml(xml) {
 const child = (node, name) => node?.children.find((item) => item.name === name);
 const value = (node, name) => child(node, name)?.text.trim() || "";
 
-function inspectLocalXml(xml, key, organization) {
+function inspectLocalXml(xml, key, organization, requireSignature = false) {
   try {
     if (!/^\d{44}$/.test(key)) return null;
     const selection = normalizeOrganization(organization);
     const root = parseXml(xml);
     if (!["nfeproc", "procnfe"].includes(root.name)) return null;
     const info = child(child(root, "nfe"), "infnfe");
+    if (requireSignature && !child(root, "nfe")?.children.some(
+      (node) => node.name === "signature" && node.namespace === "http://www.w3.org/2000/09/xmldsig#"
+    )) return null;
     const protocol = child(child(root, "protnfe"), "infprot");
     if (!info || !protocol || !child(info, "det") || !child(info, "total")) return null;
     const id = Object.values(info.attributes).find((attribute) => attribute.local.toLowerCase() === "id")?.value || value(info, "id");
@@ -62,10 +65,10 @@ function inspectLocalXml(xml, key, organization) {
   }
 }
 
-async function findLocalXmls({ keys, downloadsDir, organization }) {
+async function findLocalXmls({ keys, downloadsDir, organization, legacyDirectories = [], requireSignatureFor = () => false }) {
   const remaining = new Set(keys.filter((key) => /^\d{44}$/.test(key)));
   const found = new Map();
-  const directories = [...new Set([storageBase(downloadsDir), getFiscalDownloadsDir()])];
+  const directories = [...new Set([downloadsDir, getFiscalDownloadsDir(), ...legacyDirectories].map(storageBase))];
   while (directories.length && remaining.size) {
     const directory = directories.shift();
     let entries;
@@ -79,11 +82,13 @@ async function findLocalXmls({ keys, downloadsDir, organization }) {
         if (entry.name.toLowerCase() !== "diagnosticos") directories.push(filePath);
         continue;
       }
-      const match = entry.name.match(/^(\d{44})\.xml$/i);
+      const match = entry.name.match(/^(\d{44})([_][a-f\d]{64}|-versao-[a-f\d]{64})?\.xml$/i);
       if (!entry.isFile() || !match || !remaining.has(match[1])) continue;
       const key = match[1];
+      const requireSignature = requireSignatureFor(key);
+      if (match[2] && !requireSignature) continue;
       let metadata;
-      try { metadata = inspectLocalXml(await fs.readFile(filePath, "utf8"), key, organization); }
+      try { metadata = inspectLocalXml(await fs.readFile(filePath, "utf8"), key, organization, requireSignature); }
       catch (_error) { continue; }
       if (!metadata) continue;
       let targetFile = filePath;

@@ -147,11 +147,16 @@ async function recordAccess(entry) {
 
 function installCteRoutes(app, options = {}) {
   const { query = requestBatch, situation = requestSituation, root = path.join(getUserDataDir(), "cte-distribution"), record = recordAccess,
-    archiveRoot = options.root ? root : undefined } = options;
+    archiveRoot = options.root ? root : undefined, legacyArchiveRoot } = options;
   async function xmlPath(document, item, directory) {
-    const file = path.join(companyDirectory(document, "cte", archiveRoot), item.key + ".xml");
-    try { await fs.access(file); return file; }
-    catch (error) { if (error.code !== "ENOENT") throw error; return path.join(directory, `${nsu(item.nsu)}.xml`); }
+    const roots = [companyDirectory(document, "cte", archiveRoot)];
+    if (legacyArchiveRoot) roots.push(companyDirectory(document, "cte", legacyArchiveRoot));
+    for (const root of roots) {
+      const file = path.join(root, item.key + ".xml");
+      try { await fs.access(file); return file; }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    return path.join(directory, `${nsu(item.nsu)}.xml`);
   }
   const active = new Set();
   async function readState(directory) {
@@ -192,14 +197,20 @@ function installCteRoutes(app, options = {}) {
     return certificate;
   }
   app.get(base, route(async ({ res, directory }) => res.json(await readState(directory))));
-  app.get(base + "/archive", route(async ({ req, res, directory, document }) => {
+  const exportArchive = route(async ({ req, res, directory, document }) => {
     const { month = "", role = "" } = req.query;
+    const keys = req.method === "POST" ? req.body?.keys : undefined;
+    if (req.method === "POST" && (!Array.isArray(keys) || keys.some((key) => typeof key !== "string" || !/^\d{44}$/.test(key)))) {
+      return res.status(400).json({ error: "Informe as chaves dos XMLs da consulta de CT-e." });
+    }
+    const selection = keys && new Set(keys);
     if (typeof month !== "string" || (month && !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) ||
         !["", "tomadora", "remetente", "destinataria"].includes(role)) {
       return res.status(400).json({ error: "Informe filtros válidos para o lote de CT-e." });
     }
     const { documents } = await readState(directory);
-    const selected = documents.filter((item) => (!month || item.issuedAt?.slice(0, 7) === month) && (!role || item.roles.includes(role)));
+    const selected = documents.filter((item) => (!selection || selection.has(item.key)) &&
+      (!month || item.issuedAt?.slice(0, 7) === month) && (!role || item.roles.includes(role)));
     if (!selected.length) return res.status(404).json({ error: "Nenhum XML coletado corresponde aos filtros." });
     const zip = new AdmZip();
     for (const item of new Map(selected.map((entry) => [entry.key, entry])).values()) {
@@ -210,7 +221,9 @@ function installCteRoutes(app, options = {}) {
     }
     const name = ["cte", month, role].filter(Boolean).join("-") + ".zip";
     res.attachment(name).type("application/zip").send(zip.toBuffer());
-  }));
+  });
+  app.get(base + "/archive", exportArchive);
+  app.post(base + "/archive", exportArchive);
   app.post(base + "/situation", route(async ({ req, res, directory, company, catalog }) => {
     const key = typeof req.body?.key === "string" ? req.body.key.replace(/\s/g, "") : "";
     if (!/^\d{20}(?:57|67|64)\d{22}$/.test(key) || !consultationEndpoint(key)) {
@@ -255,7 +268,8 @@ function installCteRoutes(app, options = {}) {
       }
       if (batch.last < state.last || (batch.status === "138" && batch.last === state.last && batch.last < batch.max)) throw new Error("NSU sem avanço.");
       await fs.mkdir(directory, { recursive: true });
-      const stored = await saveFiscalBatch({ company: document, type: "cte", notes: batch.documents, root: archiveRoot, legacyDirectories: [directory] });
+      const legacyDirectories = legacyArchiveRoot ? [directory, companyDirectory(document, "cte", legacyArchiveRoot)] : [directory];
+      const stored = await saveFiscalBatch({ company: document, type: "cte", notes: batch.documents, root: archiveRoot, legacyDirectories });
       const documents = new Map(state.documents.map((item) => [item.key, item]));
       for (const { buffer, ...item } of batch.documents) {
         documents.set(item.key, item);
@@ -264,7 +278,9 @@ function installCteRoutes(app, options = {}) {
       await saveState(directory, result);
       audit.result = batch.status === "137" ? "empty" : "collected";
       audit.added = stored.savedCount;
-      res.json({ ...result, newDocuments: stored.documents.map(({ buffer, ...item }) => item), status: batch.status, added: audit.added, skipped: batch.skipped, duplicateCount: stored.duplicateCount, hasMore: batch.status === "138" && batch.last < batch.max });
+      res.json({ ...result, newDocuments: stored.documents.map(({ buffer, ...item }) => item),
+        batchDocuments: batch.documents.map(({ buffer, ...item }) => item),
+        status: batch.status, added: audit.added, skipped: batch.skipped, duplicateCount: stored.duplicateCount, hasMore: batch.status === "138" && batch.last < batch.max });
     } catch (error) {
       if (error.code) audit.errorCode = error.code;
       if (error.httpStatus) audit.httpStatus = error.httpStatus;

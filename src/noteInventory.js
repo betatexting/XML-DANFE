@@ -30,14 +30,14 @@ function identifyDownloadedNote(xml) {
   return null;
 }
 
-async function readNoteInventory({ companies, downloadsDir }) {
+async function readNoteInventory({ companies, downloadsDir, legacyDirectories = [] }) {
   const byCnpj = new Map();
   for (const company of companies) {
     const cnpj = String(company.cnpj || "").replace(/\D/g, "");
     if (/^\d{14}$/.test(cnpj)) byCnpj.set(cnpj, { nfe: 0, nfs: 0, nfc: 0 });
   }
   if (!byCnpj.size) return { companies: [] };
-  const directories = [...new Set([storageBase(downloadsDir), getFiscalDownloadsDir()])];
+  const directories = [...new Set([downloadsDir, getFiscalDownloadsDir(), ...legacyDirectories].map(storageBase))];
   const visited = new Set();
   while (directories.length) {
     const directory = directories.pop();
@@ -66,12 +66,12 @@ async function readNoteInventory({ companies, downloadsDir }) {
   }) };
 }
 
-function installNoteInventoryRoutes(app, { getDownloadsDir }) {
+function installNoteInventoryRoutes(app, { getDownloadsDir, getLegacyDirectories = () => [] }) {
   app.get("/api/note-filter", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
       const { companies } = await app.locals.companyCatalog.list();
-      res.json(await readNoteInventory({ companies, downloadsDir: getDownloadsDir() }));
+      res.json(await readNoteInventory({ companies, downloadsDir: getDownloadsDir(), legacyDirectories: getLegacyDirectories() }));
     } catch { res.status(500).json({ error: "Não foi possível conferir as notas baixadas." }); }
   });
 }

@@ -140,6 +140,7 @@ test("company popup handles hover, empty/single/multiple companies and shares co
   assert.equal(await page.getByRole("button", { name: "Baixar XMLs filtrados (ZIP)" }).isDisabled(), true);
   await page.getByLabel("Mês de emissão", { exact: true }).selectOption("2026-10");
   await page.route(`**/api/companies/${a.id}/cte/archive?**`, (route) => {
+    assert.deepEqual(route.request().postDataJSON(), { keys: ["cte-tomadora"] });
     const filters = new URL(route.request().url()).searchParams;
     assert.equal(filters.get("month"), "2026-10");
     assert.equal(filters.get("role"), "destinataria");
@@ -191,10 +192,19 @@ test("company popup handles hover, empty/single/multiple companies and shares co
     const query = new URL(route.request().url()).searchParams;
     assert.equal(query.get("type"), "mdfe");
     assert.equal(query.get("month"), "2026-11");
+    if (query.get("format") === "zip") {
+      assert.deepEqual(route.request().postDataJSON(), { keys: [mdfeKey] });
+      return route.fulfill({ contentType: "application/zip", body: Buffer.from("fixture") });
+    }
     assert.equal(query.get("format"), "keys");
     await route.fulfill({ contentType: "text/plain", body: mdfeKey + "\r\n" });
   });
-  await page.getByLabel("Competência do acervo local").fill("2026-11");
+  await page.locator("#mdfeArchiveMonth").fill("2026-11");
+  const [mdfeZip] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Baixar XMLs salvos" }).click()
+  ]);
+  assert.equal(mdfeZip.suggestedFilename(), "xml-mdfe-2026-11.zip");
   const [keysDownload] = await Promise.all([
     page.waitForEvent("download"),
     page.getByRole("button", { name: "Baixar chaves salvas" }).click()
@@ -236,19 +246,28 @@ test("company popup handles hover, empty/single/multiple companies and shares co
   await page.getByRole("button", { name: "Filtro de notas" }).click();
   await page.locator("#notePopover").getByRole("button", { name: "NFS-e", exact: true }).click();
   await page.getByText("Sem certificado cadastrado", { exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Forma de acesso").inputValue(), "proxy");
-  await page.getByLabel("Procurador", { exact: true }).selectOption(a.id);
+  await page.getByText("Acesso automático por procuração", { exact: true }).waitFor();
   const nfseNsus = [];
   await page.route(`**/api/companies/${b.id}/nfse/distribution`, async (route) => {
-    const { nsu, proxyId } = route.request().postDataJSON();
-    assert.equal(proxyId, a.id);
+    const { nsu, proxyId, preferredProxyId } = route.request().postDataJSON();
+    assert.equal(proxyId, undefined);
+    assert.equal(preferredProxyId, nsu === "0" ? undefined : a.id);
     nfseNsus.push(nsu);
-    await route.fulfill({ json: { authorization: "Procuracao", nextNsu: "23", receivedCount: nsu === "0" ? 50 : 0, duplicateCount: nsu === "0" ? 49 : 0, documents: nsu === "0" ? [{ nsu: "23", type: "NFSE", key: "chave-simulada" }] : [] } });
+    await route.fulfill({ json: { authorization: "Procuracao", proxy: { id: a.id, name: a.legalName }, nextNsu: "23", receivedCount: nsu === "0" ? 50 : 0, duplicateCount: nsu === "0" ? 49 : 0, documents: nsu === "0" ? [{ nsu: "23", type: "NFSE", key: "chave-simulada" }] : [], archiveKeys: nsu === "0" ? ["chave-simulada", "duplicada"] : [] } });
   });
   await page.getByRole("button", { name: "Consultar NFS-e", exact: true }).click();
   await page.getByText("chave-simulada", { exact: true }).waitFor();
   await page.getByText("1 nota(s) nova(s) · 49 já salva(s) · 2 lote(s).", { exact: true }).waitFor();
   assert.deepEqual(nfseNsus, ["0", "23"]);
+  await page.route(`**/api/companies/${b.id}/fiscal-xml/archive?*`, (route) => {
+    assert.deepEqual(route.request().postDataJSON(), { keys: ["chave-simulada", "duplicada"] });
+    return route.fulfill({ contentType: "application/zip", body: Buffer.from("fixture") });
+  });
+  const [nfseZip] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Baixar XMLs de NFS-e (ZIP)" }).click()
+  ]);
+  assert.equal(nfseZip.suggestedFilename(), "xml-nfse-todos-os-meses.zip");
   await page.setViewportSize({ width: 480, height: 400 });
   await icon.hover();
   const smallPopup = await popup.boundingBox();

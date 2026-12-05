@@ -575,9 +575,39 @@ async function processAccessKeysWithCertificate(options) {
     }
   }
   // DistDFe does not distribute NF-e XML to its own emitter. Do not spend its quota.
-  const ownProcessor = options.withoutCertificateProcessor || require("./lookupRouting").processRoutedKeys;
+  const externalProcessor = options.withoutCertificateProcessor || require("./lookupRouting").processRoutedKeys;
+  const ownProcessor = certificate.pfx
+    ? require("./nfePortalDownload").processOwnNfeWithPortal
+    : externalProcessor;
   const incomingProcessor = incomingKeys.length > MAX_CERTIFICATE_POINT_LOOKUPS
-    ? (options.nsuProcessor || processAccessKeysWithNsuDistribution) : processCertificateIncomingKeys;
+    ? async (groupOptions) => {
+        const pending = new Map();
+        const pointResults = await processCertificateIncomingKeys({
+          ...groupOptions,
+          onResult: async (result) => {
+            if (result.status === "error" && !["sefaz_641", "xml_organization_failed"].includes(result.errorCode)) {
+              pending.set(result.key, result);
+            } else {
+              await groupOptions.onResult(result);
+            }
+          }
+        });
+        if (!pending.size) return pointResults;
+
+        const scan = options.nsuProcessor || processAccessKeysWithNsuDistribution;
+        const nsuResults = await scan({
+          ...groupOptions,
+          keys: [...pending.keys()],
+          maxBatches: 100,
+          onResult: undefined
+        });
+        const byKey = new Map(nsuResults.map((result) => {
+          const point = pending.get(result.key);
+          return [result.key, { ...result, initialError: point, fallbackHistory: [point, ...(result.fallbackHistory || [])] }];
+        }));
+        return pointResults.map((result) => byKey.get(result.key) || result);
+      }
+    : processCertificateIncomingKeys;
   await Promise.all([run(ownKeys, ownProcessor), run(incomingKeys, incomingProcessor)]);
   return keys.map((key) => results.get(key));
 }

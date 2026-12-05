@@ -24,7 +24,7 @@ async function waitJob(api, id, predicate = (job) => ["completed", "empty", "par
   throw new Error("Job did not reach expected state");
 }
 async function portal(t, flags = {}) {
-  let logins = 0, downloads = 0;
+  let logins = 0, downloads = 0, openedReports = 0;
   const app = express(); app.use(express.urlencoded({ extended: false }));
   const reportPath = "/servicos/nfenc/Modulos/Autenticado/Restrito/NFENC_consulta_:direction.aspx";
   app.get("/servicos/NFENC/SSL/ASLibrary/Login", (_req, res) => res.send(`<form method="post" action="/login"><input id="PHCentro_userLogin" name="login"><input id="PHCentro_userPass" name="password" type="password"><button id="PHCentro_btnLogin">Entrar</button></form>`));
@@ -46,7 +46,10 @@ async function portal(t, flags = {}) {
           <script>function __doPostBack(){ const url=new URL(location.href); url.searchParams.set('page','2'); location.href=url.href; }</script>`;
       }
     }
-    const captcha = flags.captcha ? `<img id="img_captcha" width="160" height="40" src="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40"><rect width="160" height="40" fill="white"/><text x="5" y="30" fill="black" font-size="25">ABCDE</text></svg>')}"><input id="txt_cod_antirobo" name="answer">` : "";
+    if (!req.query.run) openedReports++;
+    const glyphs = flags.blankFirstCaptcha && openedReports <= 2 ? "" : '<text x="5" y="30" fill="black" font-size="25">ABCDE</text>';
+    const captchaSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40"><rect width="160" height="40" fill="white"/>${glyphs}</svg>`;
+    const captcha = flags.captcha ? `<img id="img_captcha" width="160" height="40" src="data:image/svg+xml,${encodeURIComponent(captchaSvg)}"><input id="txt_cod_antirobo" name="answer">` : "";
     res.send(`<form method="get"><input id="rbt_filtro3" type="radio" name="filter"><input id="txtPeriodoInicial" name="from"><input id="txtPeriodoFinal" name="to">${captcha}<button id="AplicarFiltro" name="run" value="1">Consultar</button></form>${result}`);
   });
   app.get("/export/:direction", (req, res) => { downloads++; res.set("Content-Disposition", `attachment; filename="rpt_cons_${req.params.direction}.csv"`).type("text/csv").send(flags.headerOnly ? csv.split("\r\n")[0] + "\r\n" : csv); });
@@ -58,7 +61,7 @@ async function portal(t, flags = {}) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return { baseURL: `http://127.0.0.1:${server.address().port}`, counts: () => ({ logins, downloads }) };
 }
-function service(root, origin) { return createKeyCollection({ root, catalog, getCredentials: async () => ({ login: "fixture-login-secret", password: "fixture-password-secret" }), collector: (options) => collectSefazBa({ ...options, baseURL: origin.baseURL, timeout: 3000, downloadTimeout: 3000, launch: () => chromium.launch({ executablePath, headless: true }) }) }); }
+function service(root, origin, recognizeCaptcha) { return createKeyCollection({ root, catalog, recognizeCaptcha, getCredentials: async () => ({ login: "fixture-login-secret", password: "fixture-password-secret" }), collector: (options) => collectSefazBa({ ...options, baseURL: origin.baseURL, timeout: 3000, downloadTimeout: 3000, launch: () => chromium.launch({ executablePath, headless: true }) }) }); }
 
 test("linked MDF-e events include Bahia and São Paulo invoices across pages and preserve found and empty results", async (t) => {
   const api = service(await temp(t), await portal(t, { mdfe: true }));
@@ -142,6 +145,12 @@ test("real headless browser downloads and imports both contexts, survives restar
   assert.deepEqual(origin.counts(), { logins: 1, downloads: 2 });
   const restarted = service(root, origin), listing = await restarted.list({ companyId: "a", from: "2026-11-01", to: "2026-11-30" });
   assert.equal(listing.sheets.length, 2);
+  assert.deepEqual(await restarted.keys({ companyId: "a", from: "2026-11-01", to: "2026-11-30" }), [key, other]);
+  assert.deepEqual(await restarted.keys({ companyId: "b", from: "2026-11-01", to: "2026-11-30" }), []);
+  const evidence = await restarted.calendarEvidence({ companyId: "a", from: "2026-11-18", to: "2026-11-18" });
+  assert.equal(evidence.completeAt, result.finishedAt);
+  assert.deepEqual(evidence.documents.map((item) => item.key), [key, other]);
+  assert.equal((await restarted.calendarEvidence({ companyId: "a", from: "2026-11-01", to: "2026-11-30" })).completeAt, null);
   assert.equal((await restarted.list({ companyId: "b", from: "2026-11-01", to: "2026-11-30" })).sheets.length, 0);
   assert.equal((await restarted.list({ companyId: "a", from: "2026-10-01", to: "2026-10-31" })).sheets.length, 0);
   const sheet = await restarted.sheet(listing.sheets[0].id, "a"); assert.equal((await fs.readFile(sheet.filePath, "utf8")), csv);
@@ -150,8 +159,48 @@ test("real headless browser downloads and imports both contexts, survives restar
   const repeated = await waitJob(api, next.id); assert.equal(repeated.keyCount, 0); assert.equal(repeated.duplicateCount, 6);
   assert.doesNotMatch(await fs.readFile(path.join(root, "index.json"), "utf8"), /fixture-login-secret|fixture-password-secret/);
 });
-test("headless CAPTCHA can be answered in the app without opening a browser window; cancellation also works", async (t) => {
-  const root = await temp(t), origin = await portal(t, { captcha: true }), api = service(root, origin);
+test("collection submits the existing OCR result to the portal and downloads the keys", async (t) => {
+  const root = await temp(t), origin = await portal(t, { captcha: true });
+  const recognition = Promise.withResolvers();
+  const api = service(root, origin, async (file) => {
+    assert.equal((await fs.readFile(file)).subarray(1, 4).toString(), "PNG");
+    return recognition.promise;
+  });
+  const job = await api.start({ companyId: "a", from: "2026-11-18", to: "2026-11-18", directions: ["saidas"] });
+  const recognizing = await waitJob(api, job.id, (entry) => entry.recognizingCaptcha);
+  assert.equal(recognizing.challenge, null);
+  recognition.resolve("ABCDE");
+  assert.equal((await waitJob(api, job.id)).status, "completed");
+  assert.equal(origin.counts().downloads, 1);
+});
+test("collection reloads a blank CAPTCHA and only sends the replacement to OCR", async (t) => {
+  const root = await temp(t), origin = await portal(t, { captcha: true, blankFirstCaptcha: true });
+  let recognition = 0;
+  const api = service(root, origin, async () => { recognition++; return "ABCDE"; });
+  const job = await api.start({ companyId: "a", from: "2026-11-18", to: "2026-11-18", directions: ["saidas"] });
+  const result = await waitJob(api, job.id);
+  assert.equal(result.status, "completed");
+  assert.equal(result.events.filter(({ stage }) => stage === "awaiting_captcha").length, 1);
+  assert.equal(result.events.filter(({ stage }) => stage === "consulting").length, 3);
+  assert.equal(recognition, 1);
+});
+test("an OCR answer rejected by SEFAZ hands the next CAPTCHA to the user", async (t) => {
+  const root = await temp(t), origin = await portal(t, { captcha: true });
+  let ocrCalls = 0;
+  const api = service(root, origin, async () => { ocrCalls++; return "ZZZZZ"; });
+  const started = await api.start({ companyId: "a", from: "2026-11-18", to: "2026-11-18", directions: ["saidas"] });
+  const manual = await waitJob(api, started.id, (entry) => !!entry.challenge || entry.status === "failed");
+  assert.equal(manual.challenge?.attempt, 2);
+  assert.equal(manual.recognizingCaptcha, false);
+  assert.match(manual.challenge.image, /^data:image\/png;base64,/);
+  await api.answer(started.id, manual.challenge.token, "ABCDE");
+  assert.equal((await waitJob(api, started.id)).status, "completed");
+  assert.equal(ocrCalls, 1);
+});
+test("headless CAPTCHA can be answered in the app when OCR fails; cancellation also works", async (t) => {
+  const root = await temp(t), origin = await portal(t, { captcha: true }), api = service(root, origin, async () => {
+    throw new Error("OCR unavailable");
+  });
   const started = await api.start({ companyId: "a", from: "2026-11-18", to: "2026-11-18", directions: ["saidas"] });
   const challenge = await waitJob(api, started.id, (job) => !!job.challenge);
   assert.match(challenge.challenge.image, /^data:image\/png;base64,/);

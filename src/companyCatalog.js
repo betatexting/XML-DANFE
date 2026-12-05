@@ -60,12 +60,20 @@ function createCompanyCatalog({ filePath = path.join(getUserDataDir(), "companie
         if (nfseProxy && !certificate) throw Object.assign(new Error("Importe o certificado A1 do procurador."), { status: 400 });
         if (!encryption?.isEncryptionAvailable()) throw new Error("A protecao de senhas do Windows nao esta disponivel. O cadastro nao foi salvo.");
         const data = await read();
-        if (data.companies.some((company) => (company.documentType || (company.cnpj ? "cnpj" : "")) === documentType && String(company.document || company.cnpj || "").replace(/[.\/\-\s]/g, "").toUpperCase() === document)) throw Object.assign(new Error("Ja existe uma empresa cadastrada com esse documento."), { status: 409 });
-        const company = { id: randomUUID(), code, legalName, documentType, document, stateRegistration, ...(documentType === "cnpj" ? { cnpj: document } : {}) };
+        const existing = data.companies.find((company) => (company.documentType || (company.cnpj ? "cnpj" : "")) === documentType && String(company.document || company.cnpj || "").replace(/[.\/\-\s]/g, "").toUpperCase() === document);
+        const proxyRegistration = nfseProxy && input?.proxyRegistration === true;
+        if (existing && !proxyRegistration) throw Object.assign(new Error("Ja existe uma empresa cadastrada com esse documento."), { status: 409 });
+        const company = existing || { id: randomUUID(), code, legalName, documentType, document, stateRegistration, ...(documentType === "cnpj" ? { cnpj: document } : {}) };
+        if (certificate) {
+          const protectedCertificate = protectCompanyCertificate(certificate, encryption);
+          if (proxyRegistration && documentType === "cnpj" && protectedCertificate.cnpj !== document) {
+            throw Object.assign(new Error("O CNPJ informado deve corresponder ao certificado A1 do procurador."), { status: 400 });
+          }
+          company.certificate = protectedCertificate;
+        }
         if (login) company.portalCredentials = encryption.encryptString(JSON.stringify({ login, password })).toString("base64");
         if (nfseProxy) company.nfseProxy = true;
-        if (certificate) company.certificate = protectCompanyCertificate(certificate, encryption);
-        data.companies.push(company);
+        if (!existing) data.companies.push(company);
         if (!nfseProxy || login) data.selectedCompanyId = company.id;
         await fs.mkdir(path.dirname(filePath), { recursive: true });
         await fs.writeFile(filePath + ".tmp", JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });

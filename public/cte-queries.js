@@ -1,4 +1,5 @@
 import { fiscalBatches } from "./fiscal-batches.js";
+import { fiscalQueryKeys, rememberFiscalQuery } from "./fiscal-xml-download.js";
 export function initializeCteQueries(companyContext, { onOpen }) {
   const panel = document.querySelector("#cteQueries");
   const button = document.querySelector("#cteCollect");
@@ -30,7 +31,7 @@ export function initializeCteQueries(companyContext, { onOpen }) {
   function renderRows() {
     body.replaceChildren();
     const visible = visibleDocuments();
-    downloadBatch.disabled = exporting || !visible.length;
+    downloadBatch.disabled = busy || exporting || !visible.length;
     for (const item of visible) {
       const row = body.insertRow();
       const timestamp = Date.parse(item.issuedAt);
@@ -57,7 +58,10 @@ export function initializeCteQueries(companyContext, { onOpen }) {
     message.textContent = collect ? "Consultando o Ambiente Nacional do CT-e…" : "Carregando CT-e coletados…";
     try {
       let added = 0;
-      if (collect) documents = [];
+      if (collect) {
+        documents = [];
+        renderRows();
+      }
       for await (const { data } of fiscalBatches({
         cursor: "initial",
         isActive: () => version === requestVersion,
@@ -70,7 +74,14 @@ export function initializeCteQueries(companyContext, { onOpen }) {
         next: (data) => collect && data.hasMore && !data.waiting && !data.nextAllowedAt ? data.last : null
       })) {
         added += data.added || 0;
-        documents = collect && !data.waiting ? [...documents, ...(data.newDocuments || data.documents)] : data.documents;
+        if (collect && !data.waiting) {
+          documents = [...new Map([...documents, ...(data.batchDocuments || data.newDocuments || data.documents)]
+            .map((item) => [item.key, item])).values()];
+          rememberFiscalQuery(companyId, "cte", documents.map(({ key }) => key));
+        } else {
+          const keys = fiscalQueryKeys(companyId, "cte");
+          documents = keys === undefined ? data.documents : data.documents.filter(({ key }) => keys.includes(key));
+        }
         renderMonths();
         const next = Date.parse(data.nextAllowedAt);
         const waiting = next > Date.now() ? ` Próxima consulta disponível a partir de ${date.format(next)}.` : "";
@@ -85,7 +96,7 @@ export function initializeCteQueries(companyContext, { onOpen }) {
     } catch (error) {
       if (version === requestVersion) message.textContent = error.message || "Não foi possível consultar CT-e.";
     } finally {
-      if (version === requestVersion) { busy = false; button.disabled = false; }
+      if (version === requestVersion) { busy = false; button.disabled = false; renderRows(); }
     }
   }
   companyContext.subscribe(() => {
@@ -114,9 +125,14 @@ export function initializeCteQueries(companyContext, { onOpen }) {
     downloadBatch.disabled = true;
     try {
       const query = new URLSearchParams(filters);
-      const response = await fetch(`/api/companies/${encodeURIComponent(company)}/cte/archive?${query}`);
+      const response = await fetch(`/api/companies/${encodeURIComponent(company)}/cte/archive?${query}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys: visibleDocuments().map(({ key }) => key) })
+      });
       if (!response.ok) throw new Error((await response.json()).error);
-      const url = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (company !== companyId) return;
+      const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = ["cte", filters.month, filters.role].filter(Boolean).join("-") + ".zip";

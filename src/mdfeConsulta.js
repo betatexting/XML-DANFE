@@ -1,4 +1,4 @@
-const { saveFiscalBatch, findFiscalDocument } = require("./fiscalDocumentStore");
+const { saveFiscalBatch, findFiscalDocument, companyDirectory } = require("./fiscalDocumentStore");
 const https = require("node:https");
 const tls = require("node:tls");
 const fs = require("node:fs/promises");
@@ -142,7 +142,7 @@ async function recordMdfeAccess(entry) {
 
 function installMdfeRoutes(app, options = {}) {
   const { query = queryMdfe, record = recordMdfeAccess, download = downloadOwnManifest,
-    xmlRoot = path.join(getUserDataDir(), "mdfe-distribution"), archiveRoot = options.xmlRoot ? xmlRoot : undefined } = options;
+    xmlRoot = path.join(getUserDataDir(), "mdfe-distribution"), archiveRoot = options.xmlRoot ? xmlRoot : undefined, legacyArchiveRoot } = options;
   app.post("/api/companies/:id/mdfe/:mode", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const catalog = app.locals.companyCatalog;
@@ -183,9 +183,10 @@ function installMdfeRoutes(app, options = {}) {
       audit.result = "svrs_error";
       if (mode === "xml") {
         const directory = path.join(xmlRoot, issuer);
-        const cached = await findFiscalDocument({ company: issuer, type: "mdfe", key, root: archiveRoot, legacyDirectories: [directory] });
+        const legacyDirectories = legacyArchiveRoot ? [directory, companyDirectory(issuer, "mdfe", legacyArchiveRoot)] : [directory];
+        const cached = await findFiscalDocument({ company: issuer, type: "mdfe", key, root: archiveRoot, legacyDirectories });
         const xml = cached ? validateManifestXml(cached, key) : await download(key, certificate);
-        await saveFiscalBatch({ company: issuer, type: "mdfe", notes: [{ key, buffer: xml }], root: archiveRoot, legacyDirectories: [directory] });
+        await saveFiscalBatch({ company: issuer, type: "mdfe", notes: [{ key, buffer: xml }], root: archiveRoot, legacyDirectories });
         audit.result = "xml_downloaded";
         res.attachment(`${key}-mdfe.xml`).type("application/xml").send(xml);
         return;

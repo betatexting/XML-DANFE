@@ -133,4 +133,16 @@ test("manual, item, PDF and spreadsheet endpoints all apply routing before query
   assert.equal(calls.length, 8);
   assert.ok(calls.filter((call) => call.method === "api").every((call) => call.keys.length === 1 && call.keys[0] === current));
   assert.ok(calls.filter((call) => call.method === "site").every((call) => call.keys.length === 1 && call.keys[0] === old));
+
+  const completed = [];
+  t.mock.method(app.locals.companyCatalog, "list", async () => ({ companies: [{ id: "calendar-company", cnpj: "36309104000120" }] }));
+  t.mock.method(app.locals.companyCatalog, "recordQueryCompletion", async (id) => { completed.push(id); });
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/process-items`, {
+    method: "POST", headers: { "Content-Type": "application/json", Cookie: authCookie },
+    body: JSON.stringify({ items: [{ key: current }], completionCompanyId: "calendar-company", organization: { cnpj: "36309104000120", type: "auto" } })
+  });
+  assert.equal(response.status, 200);
+  const outcome = JSON.parse((await response.text()).trim().split("\n").at(-1));
+  assert.equal(outcome.calendarUpdated, true);
+  assert.deepEqual(completed, ["calendar-company"]);
 });

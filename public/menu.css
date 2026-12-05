@@ -7,7 +7,14 @@
 .menu-option { display: block; width: 100%; height: 46px; padding: 0 10px; border: 2px solid #8b8b8b; border-radius: 5px; background: #202020; color: #8e8e8e; font: 18px Arial, sans-serif; white-space: nowrap; cursor: pointer; }
 .menu-option:enabled:hover { border-color: var(--edge-bright); color: #bbb; }
 .menu-option:disabled { color: #8e8e8e; opacity: 1; cursor: default; }
+.menu-procurators { position: absolute; right: 18px; bottom: 18px; z-index: 2; display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #777; border-radius: 6px; background: #202020; color: #ddd; cursor: pointer; -webkit-app-region: no-drag; }
+.menu-procurators:hover, .menu-procurators:focus-visible { border-color: var(--edge-bright); color: white; }
+.menu-procurators span { position: relative; width: 22px; height: 15px; margin-top: 3px; border: 2px solid currentColor; border-radius: 3px; }
+.menu-procurators span::before { position: absolute; content: ""; top: -6px; left: -2px; width: 9px; height: 5px; border: 2px solid currentColor; border-bottom: 0; border-radius: 3px 3px 0 0; }
 @media (max-width: 440px) {
   .menu-options { left: 50%; width: 78%; max-width: 320px; }
   .menu-option { font-size: 16px; }
+}
+@media (max-height: 480px) {
+  .menu-options { top: 24%; gap: 16px; }
 }

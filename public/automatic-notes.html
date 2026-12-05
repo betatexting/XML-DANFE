@@ -94,6 +94,75 @@
               </section>
             </div>
           </nav>
+          <section id="calendarResults" class="calendar-results" aria-label="Resultado do calendário" hidden>
+            <div class="calendar-results-filters">
+              <div class="calendar-company-picker">
+                <input id="calendarResultCompany" type="search" role="combobox" aria-label="Pesquisar empresa"
+                  aria-autocomplete="list" aria-controls="calendarCompanyOptions" aria-expanded="false"
+                  placeholder="Selecionar empresa" autocomplete="off">
+                <div id="calendarCompanyOptions" role="listbox" aria-label="Empresas cadastradas" hidden></div>
+              </div>
+              <div class="calendar-type-picker">
+                <select id="calendarResultType" aria-label="Tipo de nota">
+                  <option value="">Todos os tipos</option>
+                  <option value="nfe">NF-e</option><option value="nfse">NFS-e</option><option value="cte">CT-e</option>
+                </select>
+              </div>
+            </div>
+            <p id="calendarPeriodResult" role="status" aria-live="polite"></p>
+            <div class="calendar-comparison-controls">
+              <p id="calendarSourceStatus" role="status" aria-live="polite"></p>
+              <button id="calendarRefreshOfficial" type="button">Atualizar NF-e na SEFAZ-BA</button>
+            </div>
+            <form id="calendarCaptchaForm" class="calendar-captcha" hidden>
+              <img id="calendarCaptchaImage" alt="Código solicitado pela SEFAZ-BA">
+              <label>Código da SEFAZ-BA <input id="calendarCaptchaAnswer" maxlength="16" autocomplete="off" required></label>
+              <button type="submit">Confirmar código</button>
+            </form>
+            <div class="calendar-results-scroll" tabindex="0" role="region" aria-label="Tabela de XMLs do período">
+              <table aria-label="XMLs do período">
+                <thead><tr>
+                  <th scope="col"><button type="button" data-calendar-sort="type">Tipo de nota<span aria-hidden="true"></span></button></th>
+                  <th scope="col">Chave</th>
+                  <th scope="col"><button type="button" data-calendar-sort="direction">Entrada / Saída<span aria-hidden="true"></span></button></th>
+                </tr></thead>
+                <tbody id="calendarResultRows"></tbody>
+              </table>
+            </div>
+          </section>
+          <section id="nfeQueries" class="fiscal-query-panel" aria-labelledby="nfeTitle" hidden>
+            <header class="mdfe-heading">
+              <div><h1 id="nfeTitle" tabindex="-1">NF-e</h1><p id="nfeCompany"></p></div>
+              <button id="nfeCollect" class="company-module" type="button">Abrir coleta de chaves NF-e</button>
+            </header>
+            <form id="nfeArchiveForm" class="nfse-form">
+              <label>Mês de emissão dos XMLs (opcional)<input id="nfeArchiveMonth" type="month"></label>
+              <button class="company-module" type="submit" value="consult">Consultar NF-e</button>
+              <button class="company-module" type="submit">Baixar XMLs de NF-e (ZIP)</button>
+            </form>
+            <p id="nfeArchiveMessage" class="mdfe-message" role="status"></p>
+            <div id="nfeProgress" class="nfe-progress" hidden>
+              <progress id="nfeProgressBar" aria-label="Progresso da consulta de NF-e" aria-describedby="nfeArchiveMessage"></progress>
+              <span id="nfeProgressCount"></span>
+            </div>
+            <form id="nfeCaptchaForm" class="nfse-form" hidden>
+              <img id="nfeCaptchaImage" alt="Código solicitado pelo portal SEFAZ" />
+              <label>Código da imagem<input id="nfeCaptchaAnswer" maxlength="16" autocomplete="off" required /></label>
+              <button class="company-module" type="submit">Confirmar código</button>
+              <p id="nfeCaptchaMessage" role="status"></p>
+            </form>
+          </section>
+          <section id="nfceQueries" class="fiscal-query-panel" aria-labelledby="nfceTitle" hidden>
+            <header class="mdfe-heading">
+              <div><h1 id="nfceTitle" tabindex="-1">NFC-e</h1><p id="nfceCompany"></p></div>
+            </header>
+            <form id="nfceArchiveForm" class="nfse-form">
+              <label>Mês de emissão dos XMLs (opcional)<input id="nfceArchiveMonth" type="month"></label>
+              <button class="company-module" type="submit" value="consult">Consultar NFC-e no acervo</button>
+              <button class="company-module" type="submit">Baixar XMLs de NFC-e (ZIP)</button>
+            </form>
+            <p id="nfceArchiveMessage" class="mdfe-message" role="status"></p>
+          </section>
           <section id="mdfeQueries" class="fiscal-query-panel" aria-labelledby="mdfeTitle" hidden>
             <header class="mdfe-heading">
               <div><h1 id="mdfeTitle" tabindex="-1">Manifestos MDF-e</h1><p id="mdfeCompany"></p></div>
@@ -111,8 +180,8 @@
               <button class="company-module" type="submit" value="xml">Baixar XML</button>
             </form>
             <form id="mdfeArchiveForm" class="mdfe-key-form">
-              <label for="mdfeArchiveMonth">Competência do acervo local</label>
-              <input id="mdfeArchiveMonth" type="month" required>
+              <label for="mdfeArchiveMonth">Competência dos XMLs (opcional)</label>
+              <input id="mdfeArchiveMonth" type="month">
               <button class="company-module" type="submit" value="zip">Baixar XMLs salvos</button>
               <button class="company-module" type="submit" value="keys">Baixar chaves salvas</button>
             </form>
@@ -133,19 +202,13 @@
           <section id="nfseQueries" class="fiscal-query-panel" aria-labelledby="nfseTitle" hidden>
             <header class="mdfe-heading">
               <div><h1 id="nfseTitle" tabindex="-1">NFS-e Nacional</h1><p id="nfseCompany"></p></div>
-              <button id="nfseRegisterProxy" class="company-module" type="button">Cadastrar procurador</button>
             </header>
             <table aria-label="Certificado da empresa">
               <thead><tr><th scope="col">Certificado próprio</th><th scope="col">Vencimento</th></tr></thead>
               <tbody><tr><td id="nfseCertificateStatus">—</td><td id="nfseCertificateExpiry">—</td></tr></tbody>
             </table>
             <form id="nfseForm" class="nfse-form">
-              <label for="nfseAuth">Forma de acesso
-                <select id="nfseAuth"><option value="own">Certificado próprio</option><option value="proxy">Via procuração</option></select>
-              </label>
-              <label id="nfseProxyField" for="nfseProxy" hidden>Procurador
-                <select id="nfseProxy" aria-label="Procurador"></select>
-              </label>
+              <p id="nfseAccessMode"></p>
               <label for="nfseNsu">Último NSU
                 <input id="nfseNsu" inputmode="numeric" pattern="[0-9]{1,15}" maxlength="15" value="0" required>
               </label>

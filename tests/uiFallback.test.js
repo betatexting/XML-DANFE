@@ -41,7 +41,7 @@ test("manual, PDF and spreadsheet flows offer site fallback and generate copyabl
         const site = endpoint === "/api/process-fallback";
         const mode = endpoint === "/api/process-distnsu" ? "nfe-distribution-nsu" : certified && endpoint !== "/api/process-items" ? "nfe-distribution-certificate" : "http-direct";
         const results = [
-          { key: keyA, status: site ? "success" : "error", lookupMode: site ? "site-fallback" : mode, errorCode: site ? "" : "pendente", fallbackEligible: false, fileName: `${keyA}.xml` },
+          { key: keyA, status: site ? "success" : "error", lookupMode: site ? "site-fallback" : mode === "nfe-distribution-certificate" ? "nfe-portal-svrs" : mode, errorCode: site ? "" : "pendente", fallbackEligible: false, fileName: `${keyA}.xml` },
           { key: keyB, status: "error", lookupMode: site ? "site-fallback" : mode, message: "Erro simulado sem rejeicao de prazo", fallbackEligible: false }
         ];
         return route.fulfill({ contentType: "application/json", body: JSON.stringify({ results }) });
@@ -74,6 +74,7 @@ test("manual, PDF and spreadsheet flows offer site fallback and generate copyabl
       if (certified) {
         assert.ok(called.includes("/api/process-distnsu"));
         assert.ok(called.includes("/api/process-items"));
+        assert.ok(called.indexOf("/api/process-distnsu") < called.indexOf("/api/process-items"));
         assert.equal(await page.locator("#fallbackDialog[open]").count(), 0);
       }
       const expected = `Sucessos:\n\n${keyA}\n\nFalhas:\n\n${keyB}\n`;

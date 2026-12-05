@@ -92,7 +92,7 @@ export function initializeCalendarSelector(companyContext) {
       const model = calendarMonth(period.year, period.month);
       const query = companyCalendarPeriod(period, companyContext.selectedCompany);
       const message = document.querySelector("#calendarPeriodMessage");
-      message.textContent = query.reason ? "Nenhuma busca concluída registrada. O retorno conterá apenas dados já processados." : query.lastCompletedDate ? `O retorno conterá apenas dados processados até a última busca: ${query.lastCompletedDate.split("-").reverse().join("/")}.` : "";
+      message.textContent = query.reason ? "Nenhuma busca concluída registrada para esta empresa." : query.lastCompletedDate ? `Última busca concluída: ${query.lastCompletedDate.split("-").reverse().join("/")}.` : "";
       document.querySelector("#calendarSearchButton").disabled = false;
       monthSelect.setValue(period.month); yearSelect.setValue(period.year);
       days.setAttribute("aria-label", `Datas de ${monthNames[period.month - 1]} de ${period.year}`);
@@ -126,12 +126,21 @@ export function initializeCalendarSelector(companyContext) {
     event.target.tabIndex = -1; target.tabIndex = 0; target.focus({ preventScroll: true });
   });
   calendarPeriodContext.subscribe(render);
-  companyContext.subscribe(() => calendarPeriodContext.setMonth(period.year, period.month));
+  let companyId;
+  companyContext.subscribe(() => {
+    const selected = companyContext.selectedCompany?.id;
+    if (companyId === selected) render();
+    else {
+      companyId = selected;
+      calendarPeriodContext.setMonth(period.year, period.month);
+    }
+  });
   bindHoverPopover({ group, trigger, popup, bridge, isBusy: () => rendering, onOpen: position, onClose: () => { monthSelect.close(); yearSelect.close(); } });
   window.addEventListener("resize", position);
   document.querySelector("#calendarSearchButton").addEventListener("click", () => {
-    const query = companyCalendarPeriod(period, companyContext.selectedCompany);
+    const company = companyContext.selectedCompany;
+    const query = companyCalendarPeriod(period, company);
     if (!query.available) { render(); return; }
-    document.dispatchEvent(new CustomEvent("calendar-period:search", { detail: { period: query, company: companyContext.selectedCompany } }));
+    document.dispatchEvent(new CustomEvent("calendar-period:search", { detail: { period: query, company } }));
   });
 }

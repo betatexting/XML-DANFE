@@ -54,7 +54,7 @@ test("calendar model handles real weekdays, leap centuries and Bahia date bounda
   assert.equal(afterLastQuery.processedEndDate, null);
 });
 
-test("calendar popup crosses the hover gap, renders real months, selects dates and only emits a prepared search", async (t) => {
+test("calendar popup selects inclusive dates and searches the processed archive without external lookup", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "calendar-ui-"));
   const app = express(); app.use(express.json());
   const cookie = await require("./helpers/auth").authenticateTestApp(app, directory);
@@ -62,6 +62,18 @@ test("calendar popup crosses the hover gap, renders real months, selects dates a
   const filePath = path.join(directory, "companies.json");
   await fs.writeFile(filePath, JSON.stringify({ companies: [company], selectedCompanyId: company.id }));
   installAuth(app); app.locals.companyCatalog = createCompanyCatalog({ filePath }); installCompanyRoutes(app);
+  const periods = [];
+  app.get("/api/companies/:id/fiscal-xml/archive", (req, res) => {
+    periods.push({ id: req.params.id, ...req.query });
+    res.json({ documents: req.params.id === company.id ? [
+      { type: "nfse", key: "5".repeat(50), direction: "saida" },
+      { type: "nfe", key: "1".repeat(44), direction: "entrada" },
+      { type: "cte", key: "2".repeat(44), direction: "saida" },
+      { type: "nfe", key: "3".repeat(44), direction: "saida" },
+      { type: "nfce", key: "7".repeat(44), direction: "saida" },
+      { type: "mdfe", key: "8".repeat(44), direction: "saida" }
+    ] : [] });
+  });
   app.use(express.static(path.resolve("public")));
   const server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -98,12 +110,17 @@ test("calendar popup crosses the hover gap, renders real months, selects dates a
   await page.locator('[data-date="2026-11-25"]').click();
   await page.locator('[data-date="2026-11-10"]').click();
   assert.equal(await page.locator('.calendar-day[aria-pressed="true"]').count(), 16);
-  assert.match(await page.locator('#calendarPeriodMessage').textContent(), /apenas dados processados.*15\/11\/2026/);
+  assert.match(await page.locator('#calendarPeriodMessage').textContent(), /Última busca concluída.*15\/11\/2026/);
   await page.evaluate(() => document.addEventListener("calendar-period:search", (event) => window.rangeRequest = event.detail, { once: true }));
   await page.locator('#calendarSearchButton').click();
   assert.equal(await page.evaluate(() => window.rangeRequest.period.startDate), "2026-11-10");
   assert.equal(await page.evaluate(() => window.rangeRequest.period.endDate), "2026-11-25");
   assert.equal(await page.evaluate(() => window.rangeRequest.period.processedEndDate), "2026-11-15");
+  await page.locator("#calendarPeriodResult").filter({ hasText: "4 com XML" }).waitFor();
+  assert.deepEqual(periods.slice(0, 2), [
+    { id: company.id, format: "documents", from: "2026-11-01", to: "2026-11-19" },
+    { id: company.id, format: "documents", from: "2026-11-10", to: "2026-11-19" }
+  ]);
   await page.setViewportSize({ width: 480, height: 400 });
   await icon.hover();
   const currentBox = await popup.boundingBox(), currentPanel = await page.locator('.automatic-notes-panel').boundingBox();
@@ -170,6 +187,57 @@ test("calendar popup crosses the hover gap, renders real months, selects dates a
   assert.equal(await page.locator("#companyPopover").isVisible(), false);
   await page.mouse.move(470, 390);
   await page.waitForFunction(() => document.querySelector("#calendar_period_selector").hidden);
+  await page.setViewportSize({ width: 1052, height: 589 });
+  await icon.hover();
+  await page.getByRole("button", { name: "Buscar", exact: true }).click();
+  await page.locator("#calendarPeriodResult").filter({ hasText: "4 com XML" }).waitFor();
+  await page.mouse.move(900, 500);
+  await page.waitForFunction(() => document.querySelector("#calendar_period_selector").hidden);
+  const table = page.getByRole("table", { name: "XMLs do período" });
+  assert.deepEqual(await page.locator("#calendarResultType option").allTextContents(), ["Todos os tipos", "NF-e", "NFS-e", "CT-e"]);
+  const keys = () => table.locator("tbody td:nth-child(2)").allTextContents();
+  const byType = table.getByRole("button", { name: "Tipo de nota" });
+  const byDirection = table.getByRole("button", { name: "Entrada / Saída" });
+  await byType.click();
+  assert.deepEqual(await keys(), ["2".repeat(44), "1".repeat(44), "3".repeat(44), "5".repeat(50)]);
+  await byDirection.click();
+  assert.deepEqual(await keys(), ["1".repeat(44), "2".repeat(44), "3".repeat(44), "5".repeat(50)]);
+  await page.getByLabel("Tipo de nota", { exact: true }).selectOption("nfe");
+  assert.deepEqual(await keys(), ["1".repeat(44), "3".repeat(44)]);
+  await byDirection.click();
+  assert.deepEqual(await keys(), ["3".repeat(44), "1".repeat(44)]);
+  await byDirection.click();
+  assert.deepEqual(await keys(), ["1".repeat(44), "3".repeat(44)]);
+  const searchCompany = page.getByRole("combobox", { name: "Pesquisar empresa" });
+  await searchCompany.fill("outra");
+  await page.getByRole("option", { name: "Outra empresa", exact: true }).click();
+  await page.getByText("Nenhum XML processado no período.", { exact: false }).waitFor();
+  assert.equal(await page.getByLabel("Tipo de nota", { exact: true }).inputValue(), "nfe");
+  assert.equal(periods.at(-1).id, "company-b");
+  assert.equal(periods.at(-1).from, "2026-08-01");
+  let officialUpdated = false;
+  await page.route("**/api/companies/company-b/fiscal-xml/archive?**", (route) => route.fulfill({ json: {
+    documents: officialUpdated ? [{ type: "nfe", key: "6".repeat(44), direction: "entrada", missing: true }] : [],
+    sources: { nfe: { completeAt: officialUpdated ? "2026-11-19T15:00:00Z" : null } }
+  } }));
+  await page.route("**/api/key-collections", (route) => {
+    assert.deepEqual(route.request().postDataJSON(), { companyId: "company-b", from: "2026-08-01", to: "2026-08-31" });
+    return route.fulfill({ status: 202, json: { id: "calendar-test", status: "queued" } });
+  });
+  await page.route("**/api/key-collections/calendar-test", (route) => {
+    officialUpdated = true;
+    return route.fulfill({ json: { status: "completed" } });
+  });
+  await icon.hover();
+  await page.getByRole("button", { name: "Buscar", exact: true }).click();
+  const pending = table.locator('tr[data-missing="true"]');
+  await pending.waitFor();
+  assert.equal(await pending.locator("td:nth-child(2)").textContent(), "6".repeat(44));
+  const shadows = await pending.locator("td").evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).textShadow));
+  assert.equal(shadows[0], "none");
+  assert.notEqual(shadows[1], "none");
+  assert.equal(shadows[2], "none");
+  assert.match(await page.locator("#calendarSourceStatus").textContent(), /NF-e conferidas na SEFAZ-BA/);
   assert.deepEqual(queries, []);
   assert.deepEqual(errors, []);
 });

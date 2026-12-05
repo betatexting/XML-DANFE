@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("consultaDanfeDesktop", {
   isDesktop: true,
-  openCompanyRegistration: () => ipcRenderer.invoke("company-window:open"),
+  openCompanyRegistration: (options) => ipcRenderer.invoke("company-window:open", options),
   createCompany: (input) => ipcRenderer.invoke("company:create", input),
   selectCompanyCertificate: () => ipcRenderer.invoke("company-certificate:select"),
   clearCompanyCertificate: () => ipcRenderer.invoke("company-certificate:clear"),
@@ -14,7 +14,6 @@ contextBridge.exposeInMainWorld("consultaDanfeDesktop", {
   restoreLogin: () => ipcRenderer.invoke("login:restore"),
   saveLogin: (credentials) => ipcRenderer.invoke("login:save", credentials),
   forgetLogin: () => ipcRenderer.invoke("login:forget"),
-  selectDownloadsDir: () => ipcRenderer.invoke("downloads-dir:select"),
   selectCertificate: () => ipcRenderer.invoke("certificate:select"),
   minimizeWindow: () => ipcRenderer.invoke("window:minimize"),
   toggleMaximizeWindow: () => ipcRenderer.invoke("window:toggle-maximize"),

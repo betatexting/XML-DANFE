@@ -41,3 +41,5 @@
   .registration-code { max-width: none; }
   .registration-actions { flex-wrap: wrap; }
 }
+[data-company-only][hidden] { display: none; }
+#procuratorOrder { margin: 6px 0 10px; padding-inline-start: 24px; }

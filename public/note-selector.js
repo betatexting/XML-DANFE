@@ -42,7 +42,7 @@ export function initializeNoteSelector(companyContext) {
     label.textContent = !loaded ? "Carregando empresas…" : company?.legalName || (companies.length ? "Selecionar empresa" : "Nenhuma empresa cadastrada");
     select.title = label.textContent; select.disabled = selecting || !companies.length;
     for (const button of buttons) {
-      const available = button.dataset.noteType === "nfs" ? Boolean(company) : !loading && !failed && notes?.[button.dataset.noteType] > 0;
+      const available = button.dataset.noteType === "nfc" ? !loading && !failed && notes?.nfc > 0 : Boolean(company);
       button.setAttribute("aria-disabled", String(selecting || !available));
     }
     if (!selecting) {
@@ -99,12 +99,14 @@ export function initializeNoteSelector(companyContext) {
   for (const button of buttons) button.addEventListener("click", () => {
     const company = companyContext.selectedCompany;
     if (button.getAttribute("aria-disabled") === "true" || !company) { errorSound(); return; }
-    if (button.dataset.noteType === "nfs") {
+    const type = button.dataset.noteType;
+    if (type === "nfe" || type === "nfs") {
       popover.close();
-      document.dispatchEvent(new CustomEvent("company-module:request", { detail: { module: "nfse", company } }));
+      document.dispatchEvent(new CustomEvent("company-module:request", { detail: { module: type === "nfs" ? "nfse" : type, company } }));
       return;
     }
-    document.dispatchEvent(new CustomEvent("note-filter:request", { detail: { type: button.dataset.noteType, company } }));
+    popover.close();
+    document.dispatchEvent(new CustomEvent("note-filter:request", { detail: { type, company } }));
   });
   companyContext.subscribe(() => { renderOptions(); render(); });
   window.addEventListener("resize", position);
