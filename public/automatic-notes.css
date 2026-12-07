@@ -140,3 +140,35 @@
   .calendar-results { right: 10px; left: 66px; gap: 8px; font-size: 12px; }
   .calendar-results th, .calendar-results td { padding-inline: 7px; }
 }
+
+/* Results tables use the Notas Manuais palette. */
+.fiscal-query-panel .mdfe-table-scroll, .calendar-results-scroll {
+  border: 1px solid rgba(135, 240, 255, .24);
+  background: #0b171f;
+  color: #f7f2f4;
+  scrollbar-color: #47717a #0b171f;
+}
+
+.fiscal-query-panel table { border-collapse: separate; border-spacing: 0; }
+.fiscal-query-panel :is(th, td), .calendar-results :is(th, td) {
+  border-right: 0;
+  border-bottom-color: rgba(135, 240, 255, .18);
+}
+.fiscal-query-panel th, .calendar-results th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #0c343d;
+  color: #87f0ff;
+  font-weight: 700;
+}
+.fiscal-query-panel tbody tr:nth-child(even), .calendar-results tbody tr:nth-child(even) {
+  background: rgba(135, 240, 255, .035);
+}
+.fiscal-query-panel tbody tr:is(:hover, :focus-within), .calendar-results tbody tr:is(:hover, :focus-within) {
+  background: rgba(135, 240, 255, .10);
+}
+.calendar-results th button:focus-visible, .fiscal-query-panel table :is(a, button):focus-visible {
+  outline: 2px solid #87f0ff;
+  outline-offset: 2px;
+}

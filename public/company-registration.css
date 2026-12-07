@@ -43,3 +43,61 @@
 }
 [data-company-only][hidden] { display: none; }
 #procuratorOrder { margin: 6px 0 10px; padding-inline-start: 24px; }
+/* Notas Manuais palette, scoped to the registration and results surfaces. */
+.registration-panel {
+  --edge-base: #ff285f;
+  --edge-bright: #ff668d;
+  --registration-line: rgba(135, 240, 255, .24);
+  color: #f7f2f4;
+  accent-color: #ff285f;
+}
+
+.registration-panel .login-panel__surface {
+  border-color: rgba(255, 40, 95, .3);
+  background: radial-gradient(ellipse at top right, rgba(255, 40, 95, .15), transparent 42%), #082329;
+}
+
+.registration-scroll { scrollbar-color: #47717a #082329; }
+.registration-form h1 { color: #f7f2f4; }
+.registration-field { color: #f7f2f4; }
+.registration-field > span, #documentHint, .registration-hint, #registrationCertificateFile { color: #c1ccd2; }
+
+.registration-field input, .registration-field select {
+  color-scheme: light;
+  color: #14212a;
+  background: #f1e9eb;
+  border-color: transparent;
+  font: inherit;
+  font-weight: 400;
+}
+
+.registration-section {
+  border-color: var(--registration-line);
+  color: #87f0ff;
+  font-weight: 700;
+}
+
+.registration-certificate {
+  padding: 12px;
+  border: 1px solid var(--registration-line);
+  border-radius: 5px;
+  background: #0b171f;
+}
+
+.registration-actions button, .registration-certificate-actions button {
+  color: #f7f2f4;
+  background: #102a32;
+  border-color: var(--registration-line);
+}
+
+#registrationSave {
+  color: #130812;
+  background: #ff285f;
+  font-weight: 700;
+}
+
+#registrationSave:enabled:hover { color: #130812; background: #ff668d; }
+.registration-form :is(button, input, select):focus-visible {
+  outline: 2px solid #87f0ff;
+  outline-offset: 2px;
+}
